@@ -59,6 +59,13 @@ export interface UserAccount {
   accountStatus?: UserAccountStatus;
 }
 
+export interface AgentLocation {
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  capturedAt?: string;
+}
+
 export interface AgentRecord {
   agentId: string;
   ownerUid: string;
@@ -95,6 +102,11 @@ export interface AgentRecord {
   photoDocId?: string;
   photoDocName?: string;
   photoThumbUrl?: string;
+  location?: AgentLocation;
+  locationLat?: number;
+  locationLng?: number;
+  locationAccuracy?: number;
+  locationCapturedAt?: string;
   status: AgentStatus;
 }
 
@@ -127,6 +139,11 @@ export interface MonthlyConfirmation {
   verifiedByName?: string;
   verifiedAt?: string;
   reviewerNotes?: string;
+  location?: AgentLocation;
+  locationLat?: number;
+  locationLng?: number;
+  locationAccuracy?: number;
+  locationCapturedAt?: string;
 }
 
 export interface AgentDocument {
@@ -227,6 +244,15 @@ export const ACCOUNT_TYPES: AccountType[] = [
   'Transmission',
   'Business',
 ];
+
+export const GEOGRAPHIC_AREAS = ['KZN', 'GAU'] as const;
+export type GeographicArea = (typeof GEOGRAPHIC_AREAS)[number];
+
+export const OFFICIAL_TEAM_LEADERS = [
+  'Innocent Chauke',
+  'John Busimbe',
+  'Munyaradzi Dendere',
+] as const;
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'sikhosana.ts@gmail.com';
 export const ADMIN_LOGIN_EMAIL = 'admin@cerebus.co.za';

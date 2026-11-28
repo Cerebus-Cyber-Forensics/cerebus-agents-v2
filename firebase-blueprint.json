@@ -107,7 +107,7 @@
         },
         "geographicArea": {
           "type": "string",
-          "description": "Geographic area or operating region.",
+          "description": "Geographic area or operating region (KZN or GAU).",
           "maxLength": 120
         },
         "cerebusTeamLeader": {
@@ -250,6 +250,27 @@
           "type": "string",
           "description": "Compact JPEG data URL thumbnail of the agent's face for instant profile rendering.",
           "maxLength": 80000
+        },
+        "location": {
+          "type": "object",
+          "description": "Captured GPS coordinates (latitude, longitude, accuracyMeters, capturedAt)."
+        },
+        "locationLat": {
+          "type": "number",
+          "description": "Captured GPS latitude coordinate (-90 to 90)."
+        },
+        "locationLng": {
+          "type": "number",
+          "description": "Captured GPS longitude coordinate (-180 to 180)."
+        },
+        "locationAccuracy": {
+          "type": "number",
+          "description": "GPS horizontal accuracy radius in meters."
+        },
+        "locationCapturedAt": {
+          "type": "string",
+          "description": "ISO timestamp string when the device location was captured.",
+          "maxLength": 40
         },
         "status": {
           "type": "string",
@@ -436,6 +457,27 @@
           "type": "string",
           "description": "Notes recorded during payment verification or rejection.",
           "maxLength": 500
+        },
+        "location": {
+          "type": "object",
+          "description": "Captured GPS coordinates (latitude, longitude, accuracyMeters, capturedAt)."
+        },
+        "locationLat": {
+          "type": "number",
+          "description": "Captured GPS latitude coordinate (-90 to 90)."
+        },
+        "locationLng": {
+          "type": "number",
+          "description": "Captured GPS longitude coordinate (-180 to 180)."
+        },
+        "locationAccuracy": {
+          "type": "number",
+          "description": "GPS horizontal accuracy radius in meters."
+        },
+        "locationCapturedAt": {
+          "type": "string",
+          "description": "ISO timestamp string when the device location was captured.",
+          "maxLength": 40
         }
       },
       "required": [

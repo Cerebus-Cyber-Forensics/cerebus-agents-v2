@@ -353,7 +353,10 @@ export function AgentSelfServiceView({
             <div>
               <dt className="text-xs text-slate-500">Cellphone / WhatsApp</dt>
               <dd className="font-mono tabular-nums text-slate-900">
-                {agent.cellphoneNumber} / {agent.whatsappNumber || '—'}
+                {(agent.cellphoneNumber || '').replace(/\s+/g, '')} /{' '}
+                {agent.whatsappNumber
+                  ? agent.whatsappNumber.replace(/\s+/g, '')
+                  : '—'}
               </dd>
             </div>
             <div>

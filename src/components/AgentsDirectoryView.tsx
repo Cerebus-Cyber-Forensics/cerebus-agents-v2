@@ -11,7 +11,9 @@ import {
 } from 'lucide-react';
 import {
   AgentRecord,
+  GEOGRAPHIC_AREAS,
   MonthlyConfirmation,
+  OFFICIAL_TEAM_LEADERS,
   VerificationStatus,
 } from '../types';
 import {
@@ -71,13 +73,21 @@ export function AgentsDirectoryView({
 
   const areas = useMemo(
     () =>
-      Array.from(new Set(agents.map((a) => a.geographicArea).filter(Boolean))).sort(),
+      Array.from(
+        new Set([
+          ...GEOGRAPHIC_AREAS,
+          ...agents.map((a) => a.geographicArea).filter(Boolean),
+        ]),
+      ),
     [agents],
   );
   const leaders = useMemo(
     () =>
       Array.from(
-        new Set(agents.map((a) => a.cerebusTeamLeader).filter(Boolean)),
+        new Set([
+          ...OFFICIAL_TEAM_LEADERS,
+          ...agents.map((a) => a.cerebusTeamLeader).filter(Boolean),
+        ]),
       ).sort(),
     [agents],
   );
@@ -195,10 +205,10 @@ export function AgentsDirectoryView({
         a.firstName,
         a.middleNames,
         a.surname,
-        a.emailAddress,
-        a.email,
-        a.cellphoneNumber,
-        a.whatsappNumber,
+        (a.emailAddress || '').replace(/\s+/g, ''),
+        (a.email || '').replace(/\s+/g, ''),
+        (a.cellphoneNumber || '').replace(/\s+/g, ''),
+        (a.whatsappNumber || '').replace(/\s+/g, ''),
         a.geographicArea,
         a.cerebusTeamLeader,
         a.nationality,
@@ -235,78 +245,26 @@ export function AgentsDirectoryView({
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-1 flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 min-w-[240px] max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              role="searchbox"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search by name, email, or team leader..."
-              aria-label="Search agents by name, email, or assigned team leader"
-              className="w-full pl-9 pr-8 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                aria-label="Clear search query"
-                title="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          <select
-            value={areaFilter}
-            onChange={(e) => setAreaFilter(e.target.value)}
-            aria-label="Filter by geographic area"
-            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="all">All Areas</option>
-            {areas.map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={leaderFilter}
-            onChange={(e) => setLeaderFilter(e.target.value)}
-            aria-label="Filter by team leader"
-            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="all">All Team Leaders</option>
-            {leaders.map((l) => (
-              <option key={l} value={l}>
-                {l}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) =>
-              setStatusFilter(e.target.value as 'all' | VerificationStatus)
-            }
-            aria-label="Filter by banking status"
-            className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-          >
-            <option value="all">All Banking States</option>
-            <option value="pending">Pending Confirmation</option>
-            <option value="confirmed">Confirmed</option>
-            <option value="verified">Verified</option>
-            <option value="rejected">Correction Needed</option>
-          </select>
+      {/* Top Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-slate-500 px-1">
+          <span className="font-mono tabular-nums font-semibold text-slate-800">
+            {filteredAgents.length}
+          </span>{' '}
+          {hasActiveFilters ? (
+            <>
+              of{' '}
+              <span className="font-mono tabular-nums font-semibold text-slate-800">
+                {agents.length}
+              </span>{' '}
+              matching agents
+            </>
+          ) : (
+            <>agent{agents.length === 1 ? '' : 's'} in directory</>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
           <button
             type="button"
             onClick={() => setRevealAccounts((v) => !v)}
@@ -320,17 +278,6 @@ export function AgentsDirectoryView({
             <span>{revealAccounts ? 'Mask Accounts' : 'Reveal Accounts'}</span>
           </button>
 
-          {onOpenSignupLink && (
-            <button
-              type="button"
-              onClick={onOpenSignupLink}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0812B8] bg-[#0812B8]/8 border border-[#0812B8]/20 hover:bg-[#0812B8]/15 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              <span>Signup Link</span>
-            </button>
-          )}
-
           <button
             type="button"
             disabled={filteredAgents.length === 0}
@@ -342,6 +289,80 @@ export function AgentsDirectoryView({
             <span>Export to CSV ({filteredAgents.length})</span>
           </button>
         </div>
+      </div>
+
+      {/* Search & Filter Container */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center gap-2.5">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            role="searchbox"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search by name, email, or team leader..."
+            aria-label="Search agents by name, email, or assigned team leader"
+            className="w-full pl-9 pr-8 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm('')}
+              aria-label="Clear search query"
+              title="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <select
+          value={areaFilter}
+          onChange={(e) => setAreaFilter(e.target.value)}
+          aria-label="Filter by location / geographic area"
+          className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+        >
+          <option value="all">All Locations (KZN & GAU)</option>
+          <option value="KZN">KZN</option>
+          <option value="GAU">GAU</option>
+          {areas
+            .filter((a) => a !== 'KZN' && a !== 'GAU')
+            .map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+        </select>
+
+        <select
+          value={leaderFilter}
+          onChange={(e) => setLeaderFilter(e.target.value)}
+          aria-label="Filter by team leader"
+          className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+        >
+          <option value="all">All Team Leaders</option>
+          {leaders.map((l) => (
+            <option key={l} value={l}>
+              {l}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={statusFilter}
+          onChange={(e) =>
+            setStatusFilter(e.target.value as 'all' | VerificationStatus)
+          }
+          aria-label="Filter by banking status"
+          className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+        >
+          <option value="all">All Banking States</option>
+          <option value="pending">Pending Confirmation</option>
+          <option value="confirmed">Confirmed</option>
+          <option value="verified">Verified</option>
+          <option value="rejected">Correction Needed</option>
+        </select>
       </div>
 
       {hasActiveFilters && (

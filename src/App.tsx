@@ -53,6 +53,7 @@ import {
   AgentRecord,
   AuditLogEntry,
   MonthlyConfirmation,
+  OFFICIAL_TEAM_LEADERS,
   UserAccount,
 } from './types';
 import { getCurrentCycleMonth } from './utils/cycleUtils';
@@ -320,7 +321,10 @@ function LedgerDashboard() {
   const teamLeaderOptions = useMemo(
     () =>
       Array.from(
-        new Set(agents.map((a) => a.cerebusTeamLeader).filter(Boolean)),
+        new Set([
+          ...OFFICIAL_TEAM_LEADERS,
+          ...agents.map((a) => a.cerebusTeamLeader).filter(Boolean),
+        ]),
       ).sort(),
     [agents],
   );
@@ -628,41 +632,7 @@ function LedgerDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {/* Quick Theme Switcher */}
-            <div
-              role="group"
-              aria-label="Quick theme setting"
-              className="hidden sm:inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200"
-            >
-              {THEME_OPTIONS.map((option) => {
-                const selected = themeMode === option.id;
-                const ThemeIcon =
-                  option.id === 'white'
-                    ? Sun
-                    : option.id === 'black'
-                      ? Moon
-                      : Contrast;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    onClick={() => handleSelectTheme(option.id)}
-                    aria-pressed={selected}
-                    title={option.description}
-                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                      selected
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <ThemeIcon className="w-3 h-3 shrink-0" />
-                    <span>{option.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
+          <div className="flex items-center gap-3 shrink-0">
             {isStaff && (
               <>
                 <button
@@ -866,6 +836,7 @@ function LedgerDashboard() {
           initialAgent={formModal.agent}
           activeCycle={activeCycle}
           actor={userAccount}
+          allAgents={agents}
           onClose={() => setFormModal(null)}
           onSuccess={showToast}
         />

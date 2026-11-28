@@ -24,8 +24,10 @@ import {
   AgentStatus,
   FIELD_LIMITS,
   GeneratedAgentCredentials,
+  GEOGRAPHIC_AREAS,
   ID_DOCUMENT_TYPES,
   IdDocumentType,
+  OFFICIAL_TEAM_LEADERS,
   ProcessedProfilePhoto,
   ProcessedUploadFile,
   TSHIRT_SIZES,
@@ -40,6 +42,9 @@ import {
   ExpandedPhotoTarget,
   PhotoLightboxModal,
 } from './PhotoLightboxModal';
+import { FinalConfirmationModal } from './FinalConfirmationModal';
+import { SearchableSelect } from './SearchableSelect';
+import { OFFICIAL_AGENT_CODES } from '../utils/agentCodeList';
 
 interface AgentFormModalProps {
   mode: 'create' | 'edit';
@@ -50,6 +55,7 @@ interface AgentFormModalProps {
   publicSignup?: boolean;
   initialTeamLeader?: string;
   initialGeographicArea?: string;
+  allAgents?: AgentRecord[];
   onClose?: () => void;
   onSuccess: (message: string) => void;
   onSubmitted?: (details: {
@@ -62,6 +68,29 @@ interface AgentFormModalProps {
   }) => void;
 }
 
+function normalizeAreaOption(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const upper = trimmed.toUpperCase();
+  if (
+    upper === 'KZN' ||
+    upper.includes('KWAZULU') ||
+    upper.includes('DURBAN')
+  ) {
+    return 'KZN';
+  }
+  if (
+    upper === 'GAU' ||
+    upper.includes('GAUTENG') ||
+    upper.includes('JOHANNESBURG') ||
+    upper.includes('PRETORIA') ||
+    upper.includes('SANDTON')
+  ) {
+    return 'GAU';
+  }
+  return trimmed;
+}
+
 export function AgentFormModal({
   mode,
   initialAgent,
@@ -71,6 +100,7 @@ export function AgentFormModal({
   publicSignup = false,
   initialTeamLeader = '',
   initialGeographicArea = '',
+  allAgents = [],
   onClose,
   onSuccess,
   onSubmitted,
@@ -86,8 +116,29 @@ export function AgentFormModal({
   const [cerebusAgentCode, setCerebusAgentCode] = useState(
     initialAgent?.cerebusAgentCode || '',
   );
-  const [geographicArea, setGeographicArea] = useState(
-    initialAgent?.geographicArea || initialGeographicArea || '',
+
+  const availableAgentCodes = React.useMemo(() => {
+    const takenCodes = new Set(
+      allAgents
+        .filter((a) => !initialAgent || a.agentId !== initialAgent.agentId)
+        .map((a) => (a.cerebusAgentCode || '').trim().toUpperCase())
+        .filter(Boolean),
+    );
+    const codesSet = new Set<string>(OFFICIAL_AGENT_CODES as readonly string[]);
+    if (initialAgent?.cerebusAgentCode) {
+      codesSet.add(initialAgent.cerebusAgentCode.trim().toUpperCase());
+    }
+    if (cerebusAgentCode.trim()) {
+      codesSet.add(cerebusAgentCode.trim().toUpperCase());
+    }
+    return Array.from(codesSet)
+      .filter((code) => !takenCodes.has(code))
+      .sort();
+  }, [allAgents, initialAgent, cerebusAgentCode]);
+  const [geographicArea, setGeographicArea] = useState(() =>
+    normalizeAreaOption(
+      initialAgent?.geographicArea || initialGeographicArea || '',
+    ),
   );
   const [cerebusTeamLeader, setCerebusTeamLeader] = useState(
     initialAgent?.cerebusTeamLeader ||
@@ -120,10 +171,10 @@ export function AgentFormModal({
     initialAgent?.idPassportNumber || '',
   );
   const [cellphoneNumber, setCellphoneNumber] = useState(
-    initialAgent?.cellphoneNumber || '',
+    (initialAgent?.cellphoneNumber || '').replace(/\s+/g, ''),
   );
   const [whatsappNumber, setWhatsappNumber] = useState(
-    initialAgent?.whatsappNumber || '',
+    (initialAgent?.whatsappNumber || '').replace(/\s+/g, ''),
   );
   const [tShirtStyle, setTShirtStyle] = useState<TShirtStyle>(
     initialAgent?.tShirtStyle && TSHIRT_STYLES.includes(initialAgent.tShirtStyle)
@@ -148,9 +199,7 @@ export function AgentFormModal({
   const [accountNumber, setAccountNumber] = useState(
     initialAgent?.accountNumber || '',
   );
-  const [status, setStatus] = useState<AgentStatus>(
-    initialAgent?.status || 'active',
-  );
+  const status: AgentStatus = initialAgent?.status || 'active';
 
   const [bankFile, setBankFile] = useState<ProcessedUploadFile | null>(null);
   const [idFile, setIdFile] = useState<ProcessedUploadFile | null>(null);
@@ -173,6 +222,7 @@ export function AgentFormModal({
   const [copiedField, setCopiedField] = useState('');
   const [expandedPhoto, setExpandedPhoto] =
     useState<ExpandedPhotoTarget | null>(null);
+  const [showFinalConfirm, setShowFinalConfirm] = useState(false);
 
   useEffect(() => {
     if (isEdit) return;
@@ -375,6 +425,7 @@ export function AgentFormModal({
             : `Added agent ${upperCode} and generated portal login credentials.`,
         );
         if (onSubmitted) {
+          setShowFinalConfirm(false);
           onSubmitted({
             agentId: createdResult.agentId,
             agentCode: upperCode,
@@ -387,6 +438,7 @@ export function AgentFormModal({
           return;
         }
         if (createdResult.credentials && !publicSignup && !selfSignup) {
+          setShowFinalConfirm(false);
           setCreatedReceipt({
             agentCode: upperCode,
             fullName: computedFullName,
@@ -395,8 +447,10 @@ export function AgentFormModal({
           return;
         }
       }
+      setShowFinalConfirm(false);
       onClose?.();
     } catch (err) {
+      setShowFinalConfirm(false);
       setError(err instanceof Error ? err.message : 'Failed to save agent record.');
     } finally {
       setSubmitting(false);
@@ -408,10 +462,20 @@ export function AgentFormModal({
     setError('');
     setAttemptedSubmit(true);
 
+    if (!cerebusAgentCode.trim()) {
+      setError('Please select a Cerebus agent code.');
+      return;
+    }
+
     if (!/^[A-Za-z0-9\-_]{2,40}$/.test(cerebusAgentCode.trim())) {
       setError(
         'Cerebus agent code must be 2–40 characters using letters, numbers, hyphens, or underscores.',
       );
+      return;
+    }
+
+    if (!cerebusTeamLeader.trim()) {
+      setError('Please select a Cerebus team leader.');
       return;
     }
 
@@ -477,7 +541,7 @@ export function AgentFormModal({
       }
     }
 
-    await executeSubmission();
+    setShowFinalConfirm(true);
   };
 
   const photoPreviewSrc =
@@ -581,7 +645,7 @@ export function AgentFormModal({
               disabled={!canEditAdminFields || (selfSignup && !publicSignup)}
               maxLength={FIELD_LIMITS.email}
               value={emailAddress}
-              onChange={(e) => setEmailAddress(e.target.value)}
+              onChange={(e) => setEmailAddress(e.target.value.replace(/\s+/g, ''))}
               placeholder="agent@cerebus.example"
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
@@ -595,45 +659,74 @@ export function AgentFormModal({
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Cerebus agent code
             </label>
-            <input
-              type="text"
-              required
-              disabled={!canEditAdminFields}
-              maxLength={FIELD_LIMITS.cerebusAgentCode}
+            <SearchableSelect
               value={cerebusAgentCode}
-              onChange={(e) => setCerebusAgentCode(e.target.value.toUpperCase())}
-              placeholder="CRB-0201"
-              className="w-full px-3 py-2 text-sm font-mono uppercase border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              options={availableAgentCodes}
+              onChange={(code) => setCerebusAgentCode(code)}
+              placeholder="Select Agent Code"
+              searchPlaceholder="Search agent code (e.g. CCF047, KZN)..."
+              emptyMessage="No available agent codes match your search"
+              disabled={!canEditAdminFields}
+              invalid={attemptedSubmit && !cerebusAgentCode.trim()}
+              mono
+              uppercase
+              ariaLabel="Cerebus agent code"
             />
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Geographic area
+              Location / Area
             </label>
-            <input
-              type="text"
+            <select
               required
-              maxLength={FIELD_LIMITS.geographicArea}
               value={geographicArea}
               onChange={(e) => setGeographicArea(e.target.value)}
-              placeholder="Gauteng · Sandton"
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            >
+              <option value="" disabled>
+                Select Location / Area (KZN / GAU)
+              </option>
+              {GEOGRAPHIC_AREAS.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+              {geographicArea &&
+                !(GEOGRAPHIC_AREAS as readonly string[]).includes(
+                  geographicArea,
+                ) && (
+                  <option value={geographicArea}>{geographicArea}</option>
+                )}
+            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Cerebus team leader
             </label>
-            <input
-              type="text"
+            <select
               required
               disabled={!canEditAdminFields}
-              maxLength={FIELD_LIMITS.cerebusTeamLeader}
               value={cerebusTeamLeader}
               onChange={(e) => setCerebusTeamLeader(e.target.value)}
-              placeholder="Thabo Ndlovu"
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            >
+              <option value="" disabled>
+                Select Team Leader
+              </option>
+              {OFFICIAL_TEAM_LEADERS.map((tl) => (
+                <option key={tl} value={tl}>
+                  {tl}
+                </option>
+              ))}
+              {cerebusTeamLeader &&
+                !(OFFICIAL_TEAM_LEADERS as readonly string[]).includes(
+                  cerebusTeamLeader,
+                ) && (
+                  <option value={cerebusTeamLeader}>
+                    {cerebusTeamLeader}
+                  </option>
+                )}
+            </select>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -719,22 +812,6 @@ export function AgentFormModal({
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
-          {actor && actor.role !== 'agent' && !selfSignup && !publicSignup && (
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Agent Status
-              </label>
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as AgentStatus)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-              >
-                <option value="active">Active</option>
-                <option value="pending_review">Pending Review</option>
-                <option value="inactive">Inactive</option>
-              </select>
-            </div>
-          )}
         </div>
       </section>
 
@@ -755,11 +832,18 @@ export function AgentFormModal({
               required
               minLength={5}
               maxLength={FIELD_LIMITS.phone}
+              pattern="^\S+$"
+              title="Enter cellphone number without spaces (e.g. 27820000000)"
               value={cellphoneNumber}
-              onChange={(e) => setCellphoneNumber(e.target.value)}
-              placeholder="+27 82 000 0000"
+              onChange={(e) =>
+                setCellphoneNumber(e.target.value.replace(/\s+/g, ''))
+              }
+              placeholder="27820000000"
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              No spaces (e.g. 27820000000)
+            </p>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -768,11 +852,18 @@ export function AgentFormModal({
             <input
               type="tel"
               maxLength={FIELD_LIMITS.phone}
+              pattern="^\S*$"
+              title="Enter WhatsApp number without spaces (e.g. 27820000000)"
               value={whatsappNumber}
-              onChange={(e) => setWhatsappNumber(e.target.value)}
-              placeholder="+27 82 000 0000"
+              onChange={(e) =>
+                setWhatsappNumber(e.target.value.replace(/\s+/g, ''))
+              }
+              placeholder="27820000000"
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              No spaces (e.g. 27820000000)
+            </p>
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1065,6 +1156,45 @@ export function AgentFormModal({
     </form>
   );
 
+  const finalConfirmDialog = (
+    <FinalConfirmationModal
+      open={showFinalConfirm}
+      title={
+        isEdit
+          ? 'Final Confirmation · Update Agent Profile'
+          : 'Final Confirmation & Terms of Conditions'
+      }
+      subtitle="Review the selected agent code, selected team lead, and banking details before accepting the Terms & Conditions."
+      agentCode={cerebusAgentCode.trim().toUpperCase()}
+      agentName={
+        getAgentFullName({ firstName, middleNames, surname }) ||
+        emailAddress.trim()
+      }
+      teamLeader={cerebusTeamLeader}
+      geographicArea={geographicArea}
+      banking={{
+        bankNameAndCode,
+        accountHolderName,
+        accountType,
+        accountNumber,
+      }}
+      submitting={submitting}
+      submitLabel={
+        isEdit
+          ? 'Accept Terms & Save Changes'
+          : selfSignup || publicSignup
+            ? 'Accept Terms & Submit Registration'
+            : 'Accept Terms & Create Agent'
+      }
+      onCancel={() => {
+        if (!submitting) setShowFinalConfirm(false);
+      }}
+      onConfirm={() => {
+        void executeSubmission();
+      }}
+    />
+  );
+
   if (isInlineSignup) {
     return (
       <>
@@ -1079,6 +1209,7 @@ export function AgentFormModal({
           </div>
           {formContent}
         </div>
+        {finalConfirmDialog}
         <PhotoLightboxModal
           target={expandedPhoto}
           onClose={() => setExpandedPhoto(null)}
@@ -1251,6 +1382,7 @@ export function AgentFormModal({
           {formContent}
         </div>
       </div>
+      {finalConfirmDialog}
       <PhotoLightboxModal
         target={expandedPhoto}
         onClose={() => setExpandedPhoto(null)}

@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Link2, X } from 'lucide-react';
+import { GEOGRAPHIC_AREAS } from '../types';
 
 interface SignupLinkModalProps {
   activeCycle: string;
@@ -109,31 +110,35 @@ export function SignupLinkModal({
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Pre-fill Team Leader
                 </label>
-                <input
-                  type="text"
-                  list="cerebus-tl-suggestions"
+                <select
                   value={teamLeader}
                   onChange={(e) => setTeamLeader(e.target.value)}
-                  placeholder="Optional (e.g. Thabo Ndlovu)"
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                <datalist id="cerebus-tl-suggestions">
+                >
+                  <option value="">Optional (Agent selects)</option>
                   {teamLeaderOptions.map((tl) => (
-                    <option key={tl} value={tl} />
+                    <option key={tl} value={tl}>
+                      {tl}
+                    </option>
                   ))}
-                </datalist>
+                </select>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Pre-fill Geographic Area
+                  Pre-fill Location / Area
                 </label>
-                <input
-                  type="text"
+                <select
                   value={geographicArea}
                   onChange={(e) => setGeographicArea(e.target.value)}
-                  placeholder="Optional (e.g. Gauteng · Sandton)"
                   className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
+                >
+                  <option value="">Optional (Agent selects)</option>
+                  {GEOGRAPHIC_AREAS.map((area) => (
+                    <option key={area} value={area}>
+                      {area}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>

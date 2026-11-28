@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { getAgentFullName } from '../utils/cycleUtils';
 import { processUploadFile } from '../utils/fileUtils';
+import { FinalConfirmationModal } from './FinalConfirmationModal';
 
 interface MonthlyConfirmModalProps {
   agent: AgentRecord;
@@ -68,6 +69,7 @@ export function MonthlyConfirmModal({
   const [duplicateBankResult, setDuplicateBankResult] =
     useState<DuplicateBankCheckResult | null>(null);
   const [error, setError] = useState('');
+  const [showFinalConfirm, setShowFinalConfirm] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -236,6 +238,11 @@ export function MonthlyConfirmModal({
       }
     }
 
+    setShowFinalConfirm(true);
+  };
+
+  const executeConfirmationSubmit = async () => {
+    setError('');
     setSubmitting(true);
     try {
       await submitMonthlyBankConfirmation(
@@ -253,11 +260,13 @@ export function MonthlyConfirmModal({
         },
         actor,
       );
+      setShowFinalConfirm(false);
       onSuccess(
         `Banking confirmation saved for ${agent.cerebusAgentCode}.`,
       );
       onClose();
     } catch (err) {
+      setShowFinalConfirm(false);
       setError(
         err instanceof Error
           ? err.message
@@ -269,7 +278,8 @@ export function MonthlyConfirmModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <>
+      <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div>
@@ -520,5 +530,33 @@ export function MonthlyConfirmModal({
         </form>
       </div>
     </div>
+    <FinalConfirmationModal
+      open={showFinalConfirm}
+      title="Final Confirmation · Banking Details"
+      subtitle="Review your selected agent code, team leader, and banking details before accepting the Terms & Conditions."
+      agentCode={agent.cerebusAgentCode}
+      agentName={fullName}
+      teamLeader={agent.cerebusTeamLeader}
+      geographicArea={agent.geographicArea}
+      banking={{
+        bankNameAndCode,
+        accountHolderName,
+        accountType,
+        accountNumber,
+      }}
+      submitting={submitting}
+      submitLabel={
+        mode === 'updated_banking'
+          ? 'Accept Terms & Update Banking'
+          : 'Accept Terms & Confirm Banking'
+      }
+      onCancel={() => {
+        if (!submitting) setShowFinalConfirm(false);
+      }}
+      onConfirm={() => {
+        void executeConfirmationSubmit();
+      }}
+    />
+    </>
   );
 }

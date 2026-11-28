@@ -273,13 +273,15 @@ export function AgentDossierDrawer({
                   <div>
                     <dt className="text-xs text-slate-500">Cellphone number</dt>
                     <dd className="font-mono tabular-nums text-slate-900">
-                      {agent.cellphoneNumber}
+                      {(agent.cellphoneNumber || '').replace(/\s+/g, '')}
                     </dd>
                   </div>
                   <div>
                     <dt className="text-xs text-slate-500">Whatsapp number</dt>
                     <dd className="font-mono tabular-nums text-slate-900">
-                      {agent.whatsappNumber || '—'}
+                      {agent.whatsappNumber
+                        ? agent.whatsappNumber.replace(/\s+/g, '')
+                        : '—'}
                     </dd>
                   </div>
                   <div>

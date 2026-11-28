@@ -31,6 +31,7 @@ import {
   ActionKind,
   AGENT_LOGIN_DOMAIN,
   AgentDocument,
+  AgentLocation,
   AgentRecord,
   AgentStatus,
   AuditActionType,
@@ -57,14 +58,81 @@ import {
   getCutoffDateString,
   toMillis,
 } from '../utils/cycleUtils';
+import {
+  extractAgentLocation,
+  formatCoordinates,
+  hasValidCoordinates,
+} from '../utils/locationUtils';
 
 function sanitizeStr(val: string | undefined, max: number): string {
   return (val ?? '').trim().slice(0, max);
 }
 
+function sanitizeNoSpaces(val: string | undefined, max: number): string {
+  return (val ?? '').replace(/\s+/g, '').slice(0, max);
+}
+
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+}
+
+interface LocationInputSource {
+  location?: AgentLocation | null;
+  locationLat?: number;
+  locationLng?: number;
+  locationAccuracy?: number;
+  locationCapturedAt?: string;
+}
+
+function buildLocationFields(
+  source: LocationInputSource,
+): Record<string, unknown> {
+  const lat = source.location?.latitude ?? source.locationLat;
+  const lng = source.location?.longitude ?? source.locationLng;
+  const accuracy = source.location?.accuracyMeters ?? source.locationAccuracy;
+  const rawCapturedAt =
+    source.location?.capturedAt ?? source.locationCapturedAt;
+
+  if (
+    typeof lat !== 'number' ||
+    typeof lng !== 'number' ||
+    !hasValidCoordinates(lat, lng)
+  ) {
+    return {};
+  }
+
+  const roundedLat = Math.round(lat * 1_000_000) / 1_000_000;
+  const roundedLng = Math.round(lng * 1_000_000) / 1_000_000;
+  const cleanCapturedAt = sanitizeStr(
+    rawCapturedAt || new Date().toISOString().slice(0, 19) + 'Z',
+    40,
+  );
+  const cleanAccuracy =
+    typeof accuracy === 'number' &&
+    Number.isFinite(accuracy) &&
+    accuracy >= 0 &&
+    accuracy <= 1_000_000
+      ? Math.round(accuracy)
+      : undefined;
+
+  const locationMap: AgentLocation = {
+    latitude: roundedLat,
+    longitude: roundedLng,
+    capturedAt: cleanCapturedAt,
+    ...(cleanAccuracy !== undefined ? { accuracyMeters: cleanAccuracy } : {}),
+  };
+
+  const result: Record<string, unknown> = {
+    location: locationMap,
+    locationLat: roundedLat,
+    locationLng: roundedLng,
+    locationCapturedAt: cleanCapturedAt,
+  };
+  if (cleanAccuracy !== undefined) {
+    result.locationAccuracy = cleanAccuracy;
+  }
+  return result;
 }
 
 export const PERSONAL_FIELD_LABELS: Record<string, string> = {
@@ -405,6 +473,11 @@ export interface AgentFormInput {
   contractFile?: ProcessedUploadFile | null;
   photoFile?: ProcessedProfilePhoto | null;
   contractTermsAcceptedAt?: string;
+  location?: AgentLocation | null;
+  locationLat?: number;
+  locationLng?: number;
+  locationAccuracy?: number;
+  locationCapturedAt?: string;
 }
 
 function randomInt(maxExclusive: number): number {
@@ -545,7 +618,7 @@ export async function createAgentWithDocsAndLog(
   options?: { selfSignup?: boolean; publicSignup?: boolean },
 ): Promise<CreateAgentResult> {
   const agentId = makeId('agt');
-  const emailAddress = sanitizeStr(
+  const emailAddress = sanitizeNoSpaces(
     input.emailAddress.toLowerCase(),
     FIELD_LIMITS.email,
   );
@@ -709,6 +782,8 @@ export async function createAgentWithDocsAndLog(
     });
   }
 
+  const locationFields = buildLocationFields(input);
+
   const agentPayload = {
     agentId,
     ownerUid,
@@ -737,9 +812,9 @@ export async function createAgentWithDocsAndLog(
       input.idPassportNumber,
       FIELD_LIMITS.idPassportNumber,
     ),
-    cellphoneNumber: sanitizeStr(input.cellphoneNumber, FIELD_LIMITS.phone),
-    whatsappNumber: sanitizeStr(input.whatsappNumber, FIELD_LIMITS.phone),
-    email: sanitizeStr(input.email.toLowerCase(), FIELD_LIMITS.email),
+    cellphoneNumber: sanitizeNoSpaces(input.cellphoneNumber, FIELD_LIMITS.phone),
+    whatsappNumber: sanitizeNoSpaces(input.whatsappNumber, FIELD_LIMITS.phone),
+    email: sanitizeNoSpaces(input.email.toLowerCase(), FIELD_LIMITS.email),
     tShirtStyle: input.tShirtStyle,
     tShirtSize: input.tShirtSize,
     yourComments: sanitizeStr(input.yourComments, FIELD_LIMITS.yourComments),
@@ -763,6 +838,7 @@ export async function createAgentWithDocsAndLog(
     photoDocId,
     photoDocName,
     photoThumbUrl,
+    ...locationFields,
     status: options?.selfSignup || options?.publicSignup ? 'active' : input.status,
   };
 
@@ -798,6 +874,7 @@ export async function createAgentWithDocsAndLog(
     verifiedByName: '',
     verifiedAt: '',
     reviewerNotes: '',
+    ...locationFields,
   };
 
   const logId = makeId('log');
@@ -851,6 +928,16 @@ export async function createAgentWithDocsAndLog(
       field: 'Agent portal login',
       previousValue: '(new)',
       newValue: provisioned.credentials.loginUsername,
+    });
+  }
+  const createdLoc = extractAgentLocation(
+    locationFields as LocationInputSource,
+  );
+  if (createdLoc) {
+    changes.push({
+      field: 'Current location (GPS)',
+      previousValue: '(none)',
+      newValue: formatCoordinates(createdLoc.latitude, createdLoc.longitude),
     });
   }
 
@@ -1004,15 +1091,15 @@ export async function updateAgentPersonalInfoAndDocs(
       updates.idPassportNumber ?? existingAgent.idPassportNumber,
       FIELD_LIMITS.idPassportNumber,
     ),
-    cellphoneNumber: sanitizeStr(
+    cellphoneNumber: sanitizeNoSpaces(
       updates.cellphoneNumber ?? existingAgent.cellphoneNumber,
       FIELD_LIMITS.phone,
     ),
-    whatsappNumber: sanitizeStr(
+    whatsappNumber: sanitizeNoSpaces(
       updates.whatsappNumber ?? existingAgent.whatsappNumber,
       FIELD_LIMITS.phone,
     ),
-    email: sanitizeStr(
+    email: sanitizeNoSpaces(
       (updates.email ?? existingAgent.email).toLowerCase(),
       FIELD_LIMITS.email,
     ),
@@ -1025,7 +1112,7 @@ export async function updateAgentPersonalInfoAndDocs(
   };
 
   if (actor.role === 'admin') {
-    nextPersonal.emailAddress = sanitizeStr(
+    nextPersonal.emailAddress = sanitizeNoSpaces(
       (updates.emailAddress ?? existingAgent.emailAddress).toLowerCase(),
       FIELD_LIMITS.email,
     );
@@ -1047,6 +1134,27 @@ export async function updateAgentPersonalInfoAndDocs(
     nextPersonal,
     PERSONAL_FIELD_LABELS,
   );
+
+  const locationFields = buildLocationFields(updates);
+  const nextLoc = extractAgentLocation(locationFields as LocationInputSource);
+  if (nextLoc) {
+    const prevLoc = extractAgentLocation(existingAgent);
+    const prevCoords = prevLoc
+      ? formatCoordinates(prevLoc.latitude, prevLoc.longitude)
+      : '';
+    const nextCoords = formatCoordinates(nextLoc.latitude, nextLoc.longitude);
+    const timestampChanged =
+      String(nextLoc.capturedAt || '') !== String(prevLoc?.capturedAt || '');
+    const needsLocationMapSync = !existingAgent.location;
+    if (prevCoords !== nextCoords || timestampChanged || needsLocationMapSync) {
+      Object.assign(nextPersonal, locationFields);
+      changes.push({
+        field: 'Current location (GPS)',
+        previousValue: prevCoords || '(none)',
+        newValue: nextCoords,
+      });
+    }
+  }
 
   if (updates.idFile) {
     const idDocId = makeId('doc_id');
@@ -1207,6 +1315,11 @@ export interface MonthlyBankingSubmission {
   accountNumber: string;
   bankFile?: ProcessedUploadFile | null;
   existingConfirmation?: MonthlyConfirmation | null;
+  location?: AgentLocation | null;
+  locationLat?: number;
+  locationLng?: number;
+  locationAccuracy?: number;
+  locationCapturedAt?: string;
 }
 
 export interface WritePermissionCheckResult {
@@ -1442,6 +1555,12 @@ export async function submitMonthlyBankConfirmation(
         )
       : resolvedExisting?.previousBankSummary || '';
 
+  const locationFields = buildLocationFields(payload);
+  const nextConfLoc = extractAgentLocation(
+    locationFields as LocationInputSource,
+  );
+  const hasLocationCapture = nextConfLoc !== null;
+
   if (resolvedExisting) {
     batch.update(confirmationRef, {
       ownerUid: resolvedOwnerUid,
@@ -1454,6 +1573,7 @@ export async function submitMonthlyBankConfirmation(
       verificationStatus,
       submittedByUid: actor.uid,
       submittedByName: actorDisplayName,
+      ...locationFields,
       updatedAt: serverTimestamp(),
     });
   } else {
@@ -1483,20 +1603,38 @@ export async function submitMonthlyBankConfirmation(
       verifiedByName: '',
       verifiedAt: '',
       reviewerNotes: '',
+      ...locationFields,
     });
   }
 
-  // Only update master agent record when banking fields, latest bank proof, or ownerUid changed
+  // Only update master agent record when banking fields, latest bank proof, location, or ownerUid changed
   const needsOwnerSync = actor.role === 'agent' && agent.ownerUid !== actor.uid;
   const hasBankingValueChanges =
     nextBank.bankNameAndCode !== agent.bankNameAndCode ||
     nextBank.accountHolderName !== agent.accountHolderName ||
     nextBank.accountType !== agent.accountType ||
     nextBank.accountNumber !== agent.accountNumber;
+  const prevAgentLoc = extractAgentLocation(agent);
+  const hasLocationChange =
+    hasLocationCapture &&
+    nextConfLoc !== null &&
+    ((prevAgentLoc
+      ? formatCoordinates(prevAgentLoc.latitude, prevAgentLoc.longitude)
+      : '') !==
+      formatCoordinates(nextConfLoc.latitude, nextConfLoc.longitude) ||
+      String(nextConfLoc.capturedAt || '') !==
+        String(prevAgentLoc?.capturedAt || '') ||
+      !agent.location);
 
-  if (hasBankingValueChanges || payload.bankFile || needsOwnerSync) {
+  if (
+    hasBankingValueChanges ||
+    payload.bankFile ||
+    needsOwnerSync ||
+    hasLocationChange
+  ) {
     const agentUpdate: Record<string, unknown> = {
       ...nextBank,
+      ...locationFields,
       updatedAt: serverTimestamp(),
     };
     if (needsOwnerSync) {
@@ -1548,6 +1686,16 @@ export async function submitMonthlyBankConfirmation(
             newValue: `Confirmed existing (${nextBank.bankNameAndCode} · ${nextBank.accountNumber})`,
           },
         ];
+
+  if (hasLocationChange && nextConfLoc) {
+    auditChanges.push({
+      field: 'Current location (GPS)',
+      previousValue: prevAgentLoc
+        ? formatCoordinates(prevAgentLoc.latitude, prevAgentLoc.longitude)
+        : '(none)',
+      newValue: formatCoordinates(nextConfLoc.latitude, nextConfLoc.longitude),
+    });
+  }
 
   const logId = makeId('log');
   batch.set(doc(db, 'audit_logs', logId), {

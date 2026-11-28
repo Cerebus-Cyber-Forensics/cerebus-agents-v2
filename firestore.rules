@@ -85,6 +85,26 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isValidOptionalLocation(data) {
+      return (('locationLat' in data) == ('locationLng' in data))
+        && (!('locationLat' in data) || (data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90))
+        && (!('locationLng' in data) || (data.locationLng is number && data.locationLng >= -180 && data.locationLng <= 180))
+        && (!('locationAccuracy' in data) || (data.locationAccuracy is number && data.locationAccuracy >= 0 && data.locationAccuracy <= 1000000))
+        && isOptionalString(data, 'locationCapturedAt', 40)
+        && (
+          !('location' in data) ||
+          (
+            data.location is map
+            && data.location.keys().hasAll(['latitude', 'longitude'])
+            && data.location.keys().hasOnly(['latitude', 'longitude', 'accuracyMeters', 'capturedAt'])
+            && data.location.latitude is number && data.location.latitude >= -90 && data.location.latitude <= 90
+            && data.location.longitude is number && data.location.longitude >= -180 && data.location.longitude <= 180
+            && (!('accuracyMeters' in data.location) || (data.location.accuracyMeters is number && data.location.accuracyMeters >= 0 && data.location.accuracyMeters <= 1000000))
+            && isOptionalString(data.location, 'capturedAt', 40)
+          )
+        );
+    }
+
     function isNewAgentBatchCreate(agentId) {
       return !exists(/databases/$(database)/documents/agents/$(agentId))
         && existsAfter(/databases/$(database)/documents/agents/$(agentId));
@@ -159,7 +179,9 @@ service cloud.firestore {
           'bankNameAndCode', 'accountHolderName', 'accountType', 'accountNumber',
           'latestBankCycle', 'latestBankDocId', 'latestBankDocName',
           'idDocId', 'idDocName', 'contractDocId', 'contractDocName',
-          'photoDocId', 'photoDocName', 'photoThumbUrl', 'status'
+          'photoDocId', 'photoDocName', 'photoThumbUrl',
+          'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt',
+          'status'
         ])
         && isValidId(data.agentId)
         && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
@@ -196,7 +218,8 @@ service cloud.firestore {
         && isOptionalString(data, 'contractDocName', 200)
         && isOptionalString(data, 'photoDocId', 128)
         && isOptionalString(data, 'photoDocName', 200)
-        && isOptionalString(data, 'photoThumbUrl', 80000);
+        && isOptionalString(data, 'photoThumbUrl', 80000)
+        && isValidOptionalLocation(data);
     }
 
     function isValidMonthlyConfirmation(data) {
@@ -214,7 +237,8 @@ service cloud.firestore {
           'accountHolderName', 'accountType', 'accountNumber', 'previousBankSummary',
           'bankDocId', 'bankDocName', 'verificationStatus', 'submittedByUid',
           'submittedByName', 'submittedAt', 'updatedAt', 'verifiedByUid',
-          'verifiedByName', 'verifiedAt', 'reviewerNotes'
+          'verifiedByName', 'verifiedAt', 'reviewerNotes',
+          'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt'
         ])
         && isValidId(data.confirmationId)
         && isValidId(data.agentId)
@@ -243,7 +267,8 @@ service cloud.firestore {
         && isOptionalString(data, 'verifiedByUid', 128)
         && isOptionalString(data, 'verifiedByName', 120)
         && isOptionalString(data, 'verifiedAt', 40)
-        && isOptionalString(data, 'reviewerNotes', 500);
+        && isOptionalString(data, 'reviewerNotes', 500)
+        && isValidOptionalLocation(data);
     }
 
     function isValidAgentDocument(data) {
@@ -417,7 +442,9 @@ service cloud.firestore {
               'bankNameAndCode', 'accountHolderName', 'accountType', 'accountNumber',
               'latestBankCycle', 'latestBankDocId', 'latestBankDocName',
               'idDocId', 'idDocName', 'contractDocId', 'contractDocName',
-              'photoDocId', 'photoDocName', 'photoThumbUrl', 'status', 'updatedAt'
+              'photoDocId', 'photoDocName', 'photoThumbUrl',
+              'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt',
+              'status', 'updatedAt'
             ])
           ) ||
           (
@@ -430,7 +457,9 @@ service cloud.firestore {
               'bankNameAndCode', 'accountHolderName', 'accountType', 'accountNumber',
               'latestBankCycle', 'latestBankDocId', 'latestBankDocName',
               'idDocId', 'idDocName', 'contractDocId', 'contractDocName',
-              'photoDocId', 'photoDocName', 'photoThumbUrl', 'updatedAt'
+              'photoDocId', 'photoDocName', 'photoThumbUrl',
+              'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt',
+              'updatedAt'
             ])
           )
         );
@@ -505,7 +534,9 @@ service cloud.firestore {
               'ownerUid', 'actionKind', 'isLateAfterCutoff', 'bankNameAndCode',
               'accountHolderName', 'accountType', 'accountNumber', 'previousBankSummary',
               'bankDocId', 'bankDocName', 'verificationStatus', 'submittedByUid',
-              'submittedByName', 'updatedAt'
+              'submittedByName',
+              'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt',
+              'updatedAt'
             ])
           )
         );
