@@ -479,14 +479,6 @@ export function AgentFormModal({
       return;
     }
 
-    if (!isEdit && !photoFile) {
-      const msg =
-        'Agent face picture is strictly required. Please upload a clear photo of the agent.';
-      setFileFlag(msg);
-      setError(msg);
-      return;
-    }
-
     if (!isEdit && !bankFile) {
       const msg =
         'Bank statement upload is strictly required. Please attach a bank statement file.';
@@ -563,13 +555,7 @@ export function AgentFormModal({
         </div>
 
         {/* Agent Face Picture Upload */}
-        <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border ${
-            attemptedSubmit && !photoFile && !isEdit
-              ? 'border-red-300 bg-red-50/50'
-              : 'border-slate-200 bg-slate-50/70'
-          }`}
-        >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 bg-slate-50/70">
           <div className="flex items-center gap-4 min-w-0">
             {photoPreviewSrc ? (
               <button
@@ -605,7 +591,7 @@ export function AgentFormModal({
             <div className="min-w-0 space-y-0.5">
               <p className="text-xs font-semibold text-slate-900">
                 Agent Face Picture{' '}
-                {!isEdit && <span className="text-red-600">*</span>}
+                <span className="text-slate-400 font-normal">(Optional)</span>
               </p>
               <p className="text-xs text-slate-500 truncate">
                 {busyUpload === 'photo'
