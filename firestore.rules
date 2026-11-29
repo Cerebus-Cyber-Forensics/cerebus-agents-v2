@@ -28,13 +28,18 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isPrimarySuperUserEmail(email) {
+      return email is string && (
+        email.lower() == 'sikhosana.ts@gmail.com' ||
+        email.lower() == 'admin@cerebus.co.za'
+      );
+    }
+
     function isBootstrappedSuperUser() {
       return isSignedIn()
-        && ('email_verified' in request.auth.token)
-        && request.auth.token.email_verified == true
         && ('email' in request.auth.token)
         && request.auth.token.email is string
-        && request.auth.token.email.lower() == 'sikhosana.ts@gmail.com';
+        && isPrimarySuperUserEmail(request.auth.token.email);
     }
 
     function hasUserDoc() {
@@ -513,7 +518,7 @@ service cloud.firestore {
             isAdmin()
             && !(existing().role in ['super_user', 'admin'])
             && incoming().role in ['team_leader', 'agent']
-            && existing().email.lower() != 'sikhosana.ts@gmail.com'
+            && !isPrimarySuperUserEmail(existing().email)
             && (incoming().role == 'team_leader' || !('teamLeaderName' in incoming()) || incoming().teamLeaderName == '')
           ) ||
           (
@@ -529,7 +534,7 @@ service cloud.firestore {
           (
             request.auth.uid == uid
             && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
-            && (existing().email.lower() != 'sikhosana.ts@gmail.com' || incoming().role == 'super_user')
+            && (!isPrimarySuperUserEmail(existing().email) || incoming().role == 'super_user')
             && isValidInviteRoleClaim(incoming())
             && (!('firstSignInAt' in existing()) || incoming().firstSignInAt == existing().firstSignInAt)
             && (!('hasSignedIn' in existing()) || existing().hasSignedIn == false || incoming().hasSignedIn == true)
@@ -543,7 +548,7 @@ service cloud.firestore {
       allow delete: if isSuperUser()
         && isValidId(uid)
         && uid != request.auth.uid
-        && existing().email.lower() != 'sikhosana.ts@gmail.com';
+        && !isPrimarySuperUserEmail(existing().email);
     }
 
     match /signup_invites/{inviteId} {

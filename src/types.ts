@@ -322,6 +322,7 @@ export function isPrimarySuperUserAccount(
   const name = (user.displayName || '').trim().toLowerCase();
   return (
     email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
+    email === ADMIN_LOGIN_EMAIL.toLowerCase() ||
     name === BOOTSTRAPPED_SUPER_USER_NAME.toLowerCase()
   );
 }

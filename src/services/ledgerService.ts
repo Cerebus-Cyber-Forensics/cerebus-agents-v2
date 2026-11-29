@@ -38,6 +38,7 @@ import {
   AgentStatus,
   AuditActionType,
   AuditChangeItem,
+  ADMIN_LOGIN_EMAIL,
   BOOTSTRAPPED_ADMIN_EMAIL,
   BOOTSTRAPPED_SUPER_USER_NAME,
   CreateAgentResult,
@@ -366,10 +367,11 @@ export async function ensureUserProfile(
         return account;
       }
 
+      const isSuperCandidate =
+        email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
+        email === ADMIN_LOGIN_EMAIL.toLowerCase();
       const shouldPromoteBootstrappedSuperUser =
-        firebaseUser.emailVerified &&
-        email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-        account.role !== 'super_user';
+        isSuperCandidate && account.role !== 'super_user';
       const existingSignInMs = account.lastSignInAt
         ? toMillis(account.lastSignInAt)
         : 0;
@@ -414,8 +416,8 @@ export async function ensureUserProfile(
       }
     } else {
       const initialRole: UserRole =
-        firebaseUser.emailVerified &&
-        email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+        email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() ||
+        email === ADMIN_LOGIN_EMAIL.toLowerCase()
           ? 'super_user'
           : 'agent';
       const newProfile = {
