@@ -47,12 +47,15 @@ export function InviteSignupPortal() {
   const inviteParams = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     const inviteId = params.get('invite')?.trim() || '';
+    const modeParam = params.get('mode')?.trim() || '';
     const legacySignup = params.get('signup')?.trim() || '';
     const tl = params.get('tl')?.trim() || '';
     const area = params.get('area')?.trim() || '';
     const rawCycle = params.get('cycle')?.trim() || '';
     const cycle = /^\d{6}$/.test(rawCycle) ? rawCycle : getCurrentCycleMonth();
-    return { inviteId, legacySignup, tl, area, cycle };
+    const isGenericSignup =
+      modeParam === 'signup' || legacySignup === 'agent';
+    return { inviteId, isGenericSignup, tl, area, cycle };
   }, []);
 
   const [inviteLoading, setInviteLoading] = useState(
@@ -74,7 +77,7 @@ export function InviteSignupPortal() {
 
   useEffect(() => {
     if (!inviteParams.inviteId) {
-      if (inviteParams.legacySignup !== 'agent') {
+      if (!inviteParams.isGenericSignup) {
         setInviteError(
           'Missing or invalid signup invitation link. Please ask a Cerebus administrator for a valid signup link.',
         );
@@ -124,7 +127,7 @@ export function InviteSignupPortal() {
     return () => {
       active = false;
     };
-  }, [inviteParams.inviteId, inviteParams.legacySignup]);
+  }, [inviteParams.inviteId, inviteParams.isGenericSignup]);
 
   const copyValue = async (key: string, text: string) => {
     try {
@@ -238,7 +241,7 @@ export function InviteSignupPortal() {
             <span className="hidden sm:inline text-xs font-medium text-slate-600 truncate">
               {isStaffInvite
                 ? `${roleTheme?.label || 'Staff'} Account Invitation`
-                : 'Agent Onboarding Form'}
+                : 'Portal Onboarding'}
             </span>
           </div>
           {roleTheme && (
