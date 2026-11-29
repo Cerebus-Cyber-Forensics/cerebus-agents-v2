@@ -1,18 +1,30 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   CreditCard,
   Edit3,
   Eye,
   EyeOff,
   FileText,
   History,
+  Loader2,
+  RotateCcw,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
 import {
+  confirmAgentDocumentsBySuperUser,
+  resetAgentDocumentsVerification,
+  verifyAgentDocumentsByAdmin,
+} from '../services/ledgerService';
+import {
   AgentRecord,
   AuditLogEntry,
+  isAdminOrSuper,
+  isSuperUser,
   MonthlyConfirmation,
+  UserAccount,
 } from '../types';
 import {
   formatTimestamp,
@@ -20,7 +32,10 @@ import {
   maskAccountNumber,
   toMillis,
 } from '../utils/cycleUtils';
-import { VerificationStatusLabel } from './StatusLabel';
+import {
+  DocumentConfirmationFlag,
+  VerificationStatusLabel,
+} from './StatusLabel';
 import { ExpandedPhotoTarget } from './PhotoLightboxModal';
 
 interface AgentDossierDrawerProps {
@@ -28,6 +43,7 @@ interface AgentDossierDrawerProps {
   confirmations: MonthlyConfirmation[];
   auditLogs: AuditLogEntry[];
   activeCycle: string;
+  actor: UserAccount;
   onClose: () => void;
   onEditPersonal: (agent: AgentRecord) => void;
   onConfirmBanking: (
@@ -37,6 +53,7 @@ interface AgentDossierDrawerProps {
   ) => void;
   onPreviewDoc: (docId: string, title: string) => void;
   onExpandPhoto: (photo: ExpandedPhotoTarget) => void;
+  onToast?: (message: string) => void;
 }
 
 type DossierTab = 'profile' | 'banking' | 'docs' | 'audit';
@@ -46,14 +63,24 @@ export function AgentDossierDrawer({
   confirmations,
   auditLogs,
   activeCycle,
+  actor,
   onClose,
   onEditPersonal,
   onConfirmBanking,
   onPreviewDoc,
   onExpandPhoto,
+  onToast,
 }: AgentDossierDrawerProps) {
   const [tab, setTab] = useState<DossierTab>('profile');
   const [revealAcct, setRevealAcct] = useState(false);
+  const [docNotes, setDocNotes] = useState(agent.docsVerificationNotes || '');
+  const [docBusy, setDocBusy] = useState(false);
+  const [docError, setDocError] = useState('');
+
+  useEffect(() => {
+    setDocNotes(agent.docsVerificationNotes || '');
+    setDocError('');
+  }, [agent.agentId, agent.docsVerificationNotes]);
 
   const fullName = getAgentFullName(agent);
   const agentConfirmations = confirmations
@@ -66,6 +93,81 @@ export function AgentDossierDrawer({
 
   const activeCycleConf =
     agentConfirmations.find((c) => c.cycleMonth === activeCycle) || null;
+
+  const docsAdminConfirmed = Boolean(agent.docsAdminConfirmed);
+  const docsSuperConfirmed = Boolean(agent.docsSuperConfirmed);
+  const actorIsAdminOnly = actor.role === 'admin';
+  const actorIsSuper = isSuperUser(actor.role);
+  const hasAnyUploadedDoc = Boolean(
+    agent.idDocId ||
+      agent.contractDocId ||
+      agent.photoDocId ||
+      agent.latestBankDocId ||
+      agentConfirmations.some((c) => Boolean(c.bankDocId)),
+  );
+
+  const handleAdminVerifyDocs = async () => {
+    setDocError('');
+    setDocBusy(true);
+    try {
+      await verifyAgentDocumentsByAdmin(agent, docNotes, actor);
+      onToast?.(
+        `Admin verified and confirmed compliance documents for ${agent.cerebusAgentCode}.`,
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify agent documents.',
+      );
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const handleSuperConfirmDocs = async () => {
+    setDocError('');
+    setDocBusy(true);
+    try {
+      await confirmAgentDocumentsBySuperUser(agent, docNotes, actor);
+      onToast?.(
+        `Super User confirmed compliance documents for ${agent.cerebusAgentCode}.`,
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to confirm agent documents.',
+      );
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const handleResetDocsVerification = async () => {
+    setDocError('');
+    if (!docNotes.trim()) {
+      setDocError(
+        'Please enter a review note explaining why document confirmation is being reset.',
+      );
+      return;
+    }
+    setDocBusy(true);
+    try {
+      await resetAgentDocumentsVerification(agent, docNotes, actor);
+      onToast?.(
+        `Reset document confirmation flags for ${agent.cerebusAgentCode}.`,
+      );
+    } catch (err) {
+      setDocError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to reset document confirmation.',
+      );
+    } finally {
+      setDocBusy(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-40 bg-slate-900/40 flex justify-end">
@@ -122,6 +224,20 @@ export function AgentDossierDrawer({
                 Onboarded {formatTimestamp(agent.timestamp)} · Updated{' '}
                 {formatTimestamp(agent.updatedAt)}
               </p>
+              <div className="flex items-center gap-3 flex-wrap mt-2">
+                <DocumentConfirmationFlag
+                  confirmed={docsAdminConfirmed}
+                  roleLabel="Admin Docs"
+                  variant="admin"
+                  compact
+                />
+                <DocumentConfirmationFlag
+                  confirmed={docsSuperConfirmed}
+                  roleLabel="Super User Docs"
+                  variant="super"
+                  compact
+                />
+              </div>
             </div>
           </div>
 
@@ -432,7 +548,167 @@ export function AgentDossierDrawer({
           )}
 
           {tab === 'docs' && (
-            <div className="space-y-3">
+            <div className="space-y-4">
+              {/* Two-stage Document Verification Status Card */}
+              <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Document Verification &amp; Confirmation
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      An Admin must verify and confirm agent documents before a Super User can confirm them.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div
+                    className={`rounded-lg border p-3 ${
+                      docsAdminConfirmed
+                        ? 'bg-indigo-50/70 border-indigo-200'
+                        : 'bg-white border-amber-200'
+                    }`}
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                      Step 1 · Admin Verification
+                    </p>
+                    <DocumentConfirmationFlag
+                      confirmed={docsAdminConfirmed}
+                      roleLabel="Admin"
+                      variant="admin"
+                    />
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {docsAdminConfirmed
+                        ? `Confirmed by ${agent.docsAdminConfirmedByName || 'Admin'}${agent.docsAdminConfirmedAt ? ` · ${agent.docsAdminConfirmedAt.replace('T', ' ').replace('Z', '')}` : ''}`
+                        : 'Pending Admin review and confirmation'}
+                    </p>
+                  </div>
+
+                  <div
+                    className={`rounded-lg border p-3 ${
+                      docsSuperConfirmed
+                        ? 'bg-emerald-50/70 border-emerald-200'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                      Step 2 · Super User Confirmation
+                    </p>
+                    <DocumentConfirmationFlag
+                      confirmed={docsSuperConfirmed}
+                      roleLabel="Super User"
+                      variant="super"
+                    />
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      {docsSuperConfirmed
+                        ? `Confirmed by ${agent.docsSuperConfirmedByName || 'Super User'}${agent.docsSuperConfirmedAt ? ` · ${agent.docsSuperConfirmedAt.replace('T', ' ').replace('Z', '')}` : ''}`
+                        : docsAdminConfirmed
+                          ? 'Admin verified · Ready for Super User confirmation'
+                          : 'Locked until Admin verifies and confirms first'}
+                    </p>
+                  </div>
+                </div>
+
+                {agent.docsVerificationNotes && (
+                  <p className="text-xs text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    <span className="font-semibold">Review note: </span>
+                    {agent.docsVerificationNotes}
+                  </p>
+                )}
+
+                {isAdminOrSuper(actor.role) && (
+                  <div className="space-y-2.5 pt-1">
+                    <input
+                      type="text"
+                      value={docNotes}
+                      onChange={(e) => setDocNotes(e.target.value)}
+                      placeholder="Document review note (optional for confirmation, required to reset)..."
+                      className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+
+                    {docError && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                        {docError}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {actorIsAdminOnly && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!docsAdminConfirmed ? (
+                            <button
+                              type="button"
+                              disabled={docBusy || !hasAnyUploadedDoc}
+                              onClick={handleAdminVerifyDocs}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                            >
+                              {docBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>Verify &amp; Confirm Documents (Admin)</span>
+                            </button>
+                          ) : (
+                            <span className="text-xs font-medium text-indigo-700">
+                              Admin verified · Waiting for Super User confirmation
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {actorIsSuper && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!docsSuperConfirmed ? (
+                            <button
+                              type="button"
+                              disabled={docBusy || !docsAdminConfirmed}
+                              onClick={handleSuperConfirmDocs}
+                              title={
+                                !docsAdminConfirmed
+                                  ? 'Admin must verify and confirm agent documents first'
+                                  : 'Confirm agent documents as Super User'
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                            >
+                              {docBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              )}
+                              <span>Confirm Documents (Super User)</span>
+                            </button>
+                          ) : (
+                            <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
+                              <ShieldCheck className="w-4 h-4" />
+                              <span>Documents Confirmed by Admin &amp; Super User</span>
+                            </span>
+                          )}
+                          {!docsAdminConfirmed && (
+                            <span className="text-[11px] text-amber-700 font-medium">
+                              Admin must verify &amp; confirm before Super User can confirm.
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {(docsAdminConfirmed || docsSuperConfirmed) && (
+                        <button
+                          type="button"
+                          disabled={docBusy}
+                          onClick={handleResetDocsVerification}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset Verification</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="border border-slate-200 rounded-xl divide-y divide-slate-200">
                 <div className="p-4 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">
@@ -467,7 +743,7 @@ export function AgentDossierDrawer({
                         Agent Face Photo
                       </p>
                       <p className="text-xs text-slate-500 truncate">
-                        {agent.photoDocName || 'Not uploaded yet'}
+                        {agent.photoDocName || 'Not uploaded (optional)'}
                       </p>
                     </div>
                   </div>
@@ -488,7 +764,7 @@ export function AgentDossierDrawer({
                       Expand Photo
                     </button>
                   ) : (
-                    <span className="text-xs text-red-700">Missing</span>
+                    <span className="text-xs text-slate-400">Optional</span>
                   )}
                 </div>
 
@@ -515,6 +791,28 @@ export function AgentDossierDrawer({
                     <span className="text-xs text-red-700">Missing</span>
                   )}
                 </div>
+
+                {agent.contractDocId && (
+                  <div className="p-4 flex items-center justify-between gap-4">
+                    <div>
+                      <p className="text-sm font-medium text-slate-900">
+                        Signed Contract
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {agent.contractDocName || 'Contract on file'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPreviewDoc(agent.contractDocId!, 'Signed Contract')
+                      }
+                      className="px-3 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 bg-blue-50/50 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      Preview Contract
+                    </button>
+                  </div>
+                )}
 
                 {agentConfirmations
                   .filter((c) => Boolean(c.bankDocId))

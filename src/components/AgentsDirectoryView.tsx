@@ -23,7 +23,10 @@ import {
   toMillis,
 } from '../utils/cycleUtils';
 import { downloadCsv } from '../utils/csvUtils';
-import { VerificationStatusLabel } from './StatusLabel';
+import {
+  DocumentConfirmationFlag,
+  VerificationStatusLabel,
+} from './StatusLabel';
 import { ExpandedPhotoTarget } from './PhotoLightboxModal';
 
 interface AgentsDirectoryViewProps {
@@ -59,6 +62,9 @@ export function AgentsDirectoryView({
   const [statusFilter, setStatusFilter] = useState<'all' | VerificationStatus>(
     'all',
   );
+  const [docStatusFilter, setDocStatusFilter] = useState<
+    'all' | 'needs_admin' | 'admin_confirmed' | 'super_confirmed'
+  >('all');
   const [revealAccounts, setRevealAccounts] = useState(false);
 
   const cycleConfMap = useMemo(() => {
@@ -122,6 +128,21 @@ export function AgentsDirectoryView({
           }
         }
 
+        if (docStatusFilter !== 'all') {
+          const isAdminDone = Boolean(agent.docsAdminConfirmed);
+          const isSuperDone = Boolean(agent.docsSuperConfirmed);
+          if (docStatusFilter === 'needs_admin' && isAdminDone) return false;
+          if (
+            docStatusFilter === 'admin_confirmed' &&
+            (!isAdminDone || isSuperDone)
+          ) {
+            return false;
+          }
+          if (docStatusFilter === 'super_confirmed' && !isSuperDone) {
+            return false;
+          }
+        }
+
         if (tokens.length === 0) return true;
         const haystack = [
           agent.cerebusAgentCode,
@@ -142,19 +163,29 @@ export function AgentsDirectoryView({
         return tokens.every((token) => haystack.includes(token));
       })
       .sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
-  }, [agents, searchTerm, areaFilter, leaderFilter, statusFilter, cycleConfMap]);
+  }, [
+    agents,
+    searchTerm,
+    areaFilter,
+    leaderFilter,
+    statusFilter,
+    docStatusFilter,
+    cycleConfMap,
+  ]);
 
   const hasActiveFilters =
     searchTerm.trim().length > 0 ||
     areaFilter !== 'all' ||
     leaderFilter !== 'all' ||
-    statusFilter !== 'all';
+    statusFilter !== 'all' ||
+    docStatusFilter !== 'all';
 
   const handleClearFilters = () => {
     setSearchTerm('');
     setAreaFilter('all');
     setLeaderFilter('all');
     setStatusFilter('all');
+    setDocStatusFilter('all');
   };
 
   const handleExportCsv = () => {
@@ -184,6 +215,10 @@ export function AgentsDirectoryView({
       'Account number',
       'ID Document On File',
       'Bank Document',
+      'Admin Docs Confirmed',
+      'Admin Docs Confirmed By',
+      'Super User Docs Confirmed',
+      'Super User Docs Confirmed By',
       'Banking Status',
       'Confirmation Action',
       'Confirmed / Updated At',
@@ -222,6 +257,10 @@ export function AgentsDirectoryView({
         conf?.accountNumber || a.accountNumber,
         a.idDocName || (a.idDocId ? 'Yes' : 'No'),
         conf?.bankDocName || '',
+        a.docsAdminConfirmed ? 'Confirmed' : 'Not Confirmed',
+        a.docsAdminConfirmedByName || '',
+        a.docsSuperConfirmed ? 'Confirmed' : 'Not Confirmed',
+        a.docsSuperConfirmedByName || '',
         displayStatus,
         conf?.actionKind || '',
         conf ? formatTimestamp(conf.updatedAt || conf.submittedAt) : '',
@@ -359,9 +398,30 @@ export function AgentsDirectoryView({
         >
           <option value="all">All Banking States</option>
           <option value="pending">Pending Confirmation</option>
-          <option value="confirmed">Confirmed</option>
-          <option value="verified">Verified</option>
+          <option value="confirmed">Agent Confirmed</option>
+          <option value="admin_verified">Admin Confirmed</option>
+          <option value="verified">Super User Confirmed</option>
           <option value="rejected">Correction Needed</option>
+        </select>
+
+        <select
+          value={docStatusFilter}
+          onChange={(e) =>
+            setDocStatusFilter(
+              e.target.value as
+                | 'all'
+                | 'needs_admin'
+                | 'admin_confirmed'
+                | 'super_confirmed',
+            )
+          }
+          aria-label="Filter by document confirmation flag"
+          className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+        >
+          <option value="all">All Document Flags</option>
+          <option value="needs_admin">Docs: Not Confirmed</option>
+          <option value="admin_confirmed">Docs: Admin Confirmed</option>
+          <option value="super_confirmed">Docs: Super User Confirmed</option>
         </select>
       </div>
 
@@ -550,20 +610,36 @@ export function AgentsDirectoryView({
                             : maskAccountNumber(agent.accountNumber)}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                        <span className={hasId ? 'text-emerald-700' : 'text-red-700'}>
-                          ID {hasId ? '✓' : '×'}
-                        </span>
-                        <span aria-hidden="true" className="mx-1.5 text-slate-300">
-                          /
-                        </span>
-                        <span
-                          className={
-                            hasBankProof ? 'text-emerald-700' : 'text-amber-700'
-                          }
-                        >
-                          Bank Proof {hasBankProof ? '✓' : '—'}
-                        </span>
+                      <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap space-y-1">
+                        <div>
+                          <span className={hasId ? 'text-emerald-700' : 'text-red-700'}>
+                            ID {hasId ? '✓' : '×'}
+                          </span>
+                          <span aria-hidden="true" className="mx-1.5 text-slate-300">
+                            /
+                          </span>
+                          <span
+                            className={
+                              hasBankProof ? 'text-emerald-700' : 'text-amber-700'
+                            }
+                          >
+                            Bank Proof {hasBankProof ? '✓' : '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          <DocumentConfirmationFlag
+                            confirmed={Boolean(agent.docsAdminConfirmed)}
+                            roleLabel="Admin"
+                            variant="admin"
+                            compact
+                          />
+                          <DocumentConfirmationFlag
+                            confirmed={Boolean(agent.docsSuperConfirmed)}
+                            roleLabel="Super"
+                            variant="super"
+                            compact
+                          />
+                        </div>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <VerificationStatusLabel

@@ -5,6 +5,7 @@ import {
   Download,
   FileText,
   Loader2,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -13,12 +14,16 @@ import {
 } from '../services/ledgerService';
 import {
   AgentRecord,
+  isSuperUser,
   MonthlyConfirmation,
   UserAccount,
 } from '../types';
 import { formatTimestamp } from '../utils/cycleUtils';
 import { downloadCsv } from '../utils/csvUtils';
-import { VerificationStatusLabel } from './StatusLabel';
+import {
+  DocumentConfirmationFlag,
+  VerificationStatusLabel,
+} from './StatusLabel';
 
 interface PaymentVerificationViewProps {
   agents: AgentRecord[];
@@ -30,7 +35,12 @@ interface PaymentVerificationViewProps {
   onToast: (message: string) => void;
 }
 
-type QueueFilter = 'needs_review' | 'verified' | 'rejected' | 'all';
+type QueueFilter =
+  | 'needs_review'
+  | 'admin_verified'
+  | 'verified'
+  | 'rejected'
+  | 'all';
 
 function isPendingVerification(c: MonthlyConfirmation): boolean {
   return (
@@ -38,6 +48,18 @@ function isPendingVerification(c: MonthlyConfirmation): boolean {
     c.verificationStatus === 'late_flagged' ||
     c.verificationStatus === 'pending'
   );
+}
+
+function hasAdminConfirmed(c: MonthlyConfirmation): boolean {
+  return (
+    c.verificationStatus === 'admin_verified' ||
+    c.verificationStatus === 'verified' ||
+    Boolean(c.adminConfirmed)
+  );
+}
+
+function hasSuperConfirmed(c: MonthlyConfirmation): boolean {
+  return c.verificationStatus === 'verified' || Boolean(c.superConfirmed);
 }
 
 export function PaymentVerificationView({
@@ -55,6 +77,9 @@ export function PaymentVerificationView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const actorIsSuper = isSuperUser(actor.role);
+  const actorIsAdminOnly = actor.role === 'admin';
 
   const cycleConfs = useMemo(
     () =>
@@ -75,8 +100,20 @@ export function PaymentVerificationView({
   }, [cycleConfs, filter]);
 
   const selectableConfs = useMemo(
-    () => filtered.filter((c) => c.verificationStatus !== 'verified'),
-    [filtered],
+    () =>
+      filtered.filter((c) => {
+        if (actorIsAdminOnly) {
+          return (
+            c.verificationStatus !== 'admin_verified' &&
+            c.verificationStatus !== 'verified'
+          );
+        }
+        if (actorIsSuper) {
+          return hasAdminConfirmed(c) && c.verificationStatus !== 'verified';
+        }
+        return false;
+      }),
+    [filtered, actorIsAdminOnly, actorIsSuper],
   );
 
   const selectableIdSet = useMemo(
@@ -136,10 +173,14 @@ export function PaymentVerificationView({
 
   const handleDecision = async (
     conf: MonthlyConfirmation,
-    decision: 'verified' | 'rejected',
+    decision: 'admin_verified' | 'verified' | 'rejected',
   ) => {
     setError('');
-    const note = (notesByConf[conf.confirmationId] ?? conf.reviewerNotes ?? '').trim();
+    const note = (
+      notesByConf[conf.confirmationId] ??
+      conf.reviewerNotes ??
+      ''
+    ).trim();
     if (decision === 'rejected' && !note) {
       setError(
         `Please enter a reviewer note explaining the correction needed for ${conf.agentCode}.`,
@@ -151,9 +192,11 @@ export function PaymentVerificationView({
       await verifyOrRejectMonthlyPayment(conf, decision, note, actor);
       setSelectedIds((prev) => prev.filter((id) => id !== conf.confirmationId));
       onToast(
-        decision === 'verified'
-          ? `Verified ${conf.agentCode} (${conf.agentName}) for payout.`
-          : `Flagged ${conf.agentCode} for correction.`,
+        decision === 'admin_verified'
+          ? `Admin verified & confirmed ${conf.agentCode} (${conf.agentName}). Ready for Super User confirmation.`
+          : decision === 'verified'
+            ? `Super User confirmed ${conf.agentCode} (${conf.agentName}) for payout.`
+            : `Flagged ${conf.agentCode} for correction.`,
       );
     } catch (err) {
       setError(
@@ -176,7 +219,9 @@ export function PaymentVerificationView({
       );
       setSelectedIds([]);
       onToast(
-        `Batch confirmed ${count} agent banking confirmation${count === 1 ? '' : 's'}.`,
+        actorIsAdminOnly
+          ? `Batch Admin-verified ${count} agent banking record${count === 1 ? '' : 's'}.`
+          : `Batch Super User-confirmed ${count} agent banking record${count === 1 ? '' : 's'}.`,
       );
     } catch (err) {
       setError(
@@ -205,6 +250,10 @@ export function PaymentVerificationView({
       'Account Number',
       'Confirmation Action',
       'Verification Status',
+      'Admin Confirmed',
+      'Admin Confirmed By',
+      'Super User Confirmed',
+      'Super User Confirmed By',
       'Submitted By',
       'Submitted At',
       'Bank Proof File',
@@ -233,6 +282,10 @@ export function PaymentVerificationView({
         c.accountNumber,
         c.actionKind,
         displayStatus,
+        hasAdminConfirmed(c) ? 'Confirmed' : 'Not Confirmed',
+        c.adminConfirmedByName || '',
+        hasSuperConfirmed(c) ? 'Confirmed' : 'Not Confirmed',
+        c.superConfirmedByName || '',
         c.submittedByName,
         formatTimestamp(c.updatedAt || c.submittedAt),
         c.bankDocName || '',
@@ -259,7 +312,8 @@ export function PaymentVerificationView({
       'Account Holder Name',
       'Account Type',
       'Account Number',
-      'Verified By',
+      'Admin Confirmed By',
+      'Super User Confirmed By',
       'Verified At',
     ];
 
@@ -272,8 +326,9 @@ export function PaymentVerificationView({
       c.accountHolderName,
       c.accountType,
       c.accountNumber,
-      c.verifiedByName || '',
-      c.verifiedAt || '',
+      c.adminConfirmedByName || '',
+      c.superConfirmedByName || c.verifiedByName || '',
+      c.superConfirmedAt || c.verifiedAt || '',
     ]);
 
     downloadCsv('cerebus_verified_banking.csv', headers, rows);
@@ -281,6 +336,9 @@ export function PaymentVerificationView({
 
   const counts = {
     needs_review: cycleConfs.filter((c) => isPendingVerification(c)).length,
+    admin_verified: cycleConfs.filter(
+      (c) => c.verificationStatus === 'admin_verified',
+    ).length,
     verified: verifiedList.length,
     rejected: cycleConfs.filter((c) => c.verificationStatus === 'rejected')
       .length,
@@ -294,8 +352,9 @@ export function PaymentVerificationView({
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
             {(
               [
-                ['needs_review', `Needs Review (${counts.needs_review})`],
-                ['verified', `Verified (${counts.verified})`],
+                ['needs_review', `Needs Admin (${counts.needs_review})`],
+                ['admin_verified', `Admin Confirmed (${counts.admin_verified})`],
+                ['verified', `Super Confirmed (${counts.verified})`],
                 ['rejected', `Corrections (${counts.rejected})`],
                 ['all', `All (${counts.all})`],
               ] as const
@@ -339,6 +398,15 @@ export function PaymentVerificationView({
           </div>
         </div>
 
+        {/* Two-step verification rule banner */}
+        <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
+          <span className="font-semibold text-slate-800">
+            Two-Step Verification Gate:{' '}
+          </span>
+          An <span className="font-medium text-indigo-700">Admin</span> must verify and confirm agent documents first before a{' '}
+          <span className="font-medium text-emerald-700">Super User</span> can give final confirmation.
+        </div>
+
         {/* Batch selection toolbar */}
         {selectableConfs.length > 0 && (
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -380,7 +448,11 @@ export function PaymentVerificationView({
               type="button"
               disabled={selectedConfs.length === 0 || batchBusy || busyId !== null}
               onClick={handleBatchConfirm}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                actorIsAdminOnly
+                  ? 'bg-indigo-700 hover:bg-indigo-800'
+                  : 'bg-emerald-700 hover:bg-emerald-800'
+              }`}
             >
               {batchBusy ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -390,9 +462,13 @@ export function PaymentVerificationView({
               <span>
                 {batchBusy
                   ? 'Confirming...'
-                  : selectedConfs.length > 0
-                    ? `Batch Confirm (${selectedConfs.length})`
-                    : 'Batch Confirm'}
+                  : actorIsAdminOnly
+                    ? selectedConfs.length > 0
+                      ? `Batch Admin Verify (${selectedConfs.length})`
+                      : 'Batch Admin Verify'
+                    : selectedConfs.length > 0
+                      ? `Batch Super Confirm (${selectedConfs.length})`
+                      : 'Batch Super Confirm'}
               </span>
             </button>
           </div>
@@ -418,8 +494,12 @@ export function PaymentVerificationView({
         <div className="space-y-3">
           {filtered.map((conf) => {
             const matchedAgent = agents.find((a) => a.agentId === conf.agentId);
-            const isBusy = busyId === conf.confirmationId || (batchBusy && activeSelectedSet.has(conf.confirmationId));
-            const isSelectable = conf.verificationStatus !== 'verified';
+            const isBusy =
+              busyId === conf.confirmationId ||
+              (batchBusy && activeSelectedSet.has(conf.confirmationId));
+            const isAdminConfirmed = hasAdminConfirmed(conf);
+            const isSuperConfirmed = hasSuperConfirmed(conf);
+            const isSelectable = selectableIdSet.has(conf.confirmationId);
             const isSelected = activeSelectedSet.has(conf.confirmationId);
             const noteVal =
               notesByConf[conf.confirmationId] ?? conf.reviewerNotes ?? '';
@@ -491,6 +571,29 @@ export function PaymentVerificationView({
                           Submitted {formatTimestamp(conf.updatedAt || conf.submittedAt)}
                         </span>
                       </div>
+
+                      <div className="flex items-center gap-4 flex-wrap pt-1">
+                        <DocumentConfirmationFlag
+                          confirmed={isAdminConfirmed}
+                          roleLabel="Admin"
+                          variant="admin"
+                          compact
+                        />
+                        <DocumentConfirmationFlag
+                          confirmed={isSuperConfirmed}
+                          roleLabel="Super User"
+                          variant="super"
+                          compact
+                        />
+                        {matchedAgent && (
+                          <DocumentConfirmationFlag
+                            confirmed={Boolean(matchedAgent.docsAdminConfirmed)}
+                            roleLabel="Profile Docs (Admin)"
+                            variant="admin"
+                            compact
+                          />
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -512,7 +615,7 @@ export function PaymentVerificationView({
                     </p>
                   </div>
                   <div className="md:col-span-4 space-y-1">
-                    <p className="text-xs text-slate-500">Account & Type</p>
+                    <p className="text-xs text-slate-500">Account &amp; Type</p>
                     <p className="text-sm font-mono tabular-nums font-semibold text-slate-900">
                       {conf.accountNumber}
                     </p>
@@ -571,6 +674,33 @@ export function PaymentVerificationView({
                       </span>
                     </div>
                   )}
+
+                  {(conf.adminConfirmedByName || conf.superConfirmedByName) && (
+                    <div className="md:col-span-12 pt-2 border-t border-slate-200 flex flex-wrap items-center gap-4 text-[11px] text-slate-600">
+                      {conf.adminConfirmedByName && (
+                        <span>
+                          Admin verified by{' '}
+                          <strong className="text-slate-800">
+                            {conf.adminConfirmedByName}
+                          </strong>
+                          {conf.adminConfirmedAt
+                            ? ` (${conf.adminConfirmedAt.replace('T', ' ').replace('Z', '')})`
+                            : ''}
+                        </span>
+                      )}
+                      {conf.superConfirmedByName && (
+                        <span>
+                          Super User confirmed by{' '}
+                          <strong className="text-slate-800">
+                            {conf.superConfirmedByName}
+                          </strong>
+                          {conf.superConfirmedAt
+                            ? ` (${conf.superConfirmedAt.replace('T', ' ').replace('Z', '')})`
+                            : ''}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Reviewer Controls */}
@@ -588,29 +718,75 @@ export function PaymentVerificationView({
                     className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={isBusy || batchBusy}
-                      onClick={() => handleDecision(conf, 'rejected')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Request Correction</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || batchBusy}
-                      onClick={() => handleDecision(conf, 'verified')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Verify for Payout</span>
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {conf.verificationStatus !== 'verified' && (
+                      <button
+                        type="button"
+                        disabled={isBusy || batchBusy}
+                        onClick={() => handleDecision(conf, 'rejected')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Request Correction</span>
+                      </button>
+                    )}
+
+                    {actorIsAdminOnly && (
+                      <button
+                        type="button"
+                        disabled={
+                          isBusy ||
+                          batchBusy ||
+                          isAdminConfirmed ||
+                          isSuperConfirmed
+                        }
+                        onClick={() => handleDecision(conf, 'admin_verified')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isAdminConfirmed
+                            ? 'Admin Confirmed'
+                            : 'Verify & Confirm (Admin)'}
+                        </span>
+                      </button>
+                    )}
+
+                    {actorIsSuper && (
+                      <button
+                        type="button"
+                        disabled={
+                          isBusy ||
+                          batchBusy ||
+                          !isAdminConfirmed ||
+                          isSuperConfirmed
+                        }
+                        onClick={() => handleDecision(conf, 'verified')}
+                        title={
+                          !isAdminConfirmed
+                            ? 'Admin must verify and confirm documents before Super User can confirm'
+                            : 'Confirm payout as Super User'
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {isSuperConfirmed
+                            ? 'Super User Confirmed'
+                            : isAdminConfirmed
+                              ? 'Confirm (Super User)'
+                              : 'Awaiting Admin Verify'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

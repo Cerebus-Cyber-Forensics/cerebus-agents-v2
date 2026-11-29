@@ -1,5 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  sendEmailVerification,
+  signOut,
+} from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -11,14 +15,12 @@ import {
   History,
   LayoutDashboard,
   Link2,
-  Loader2,
   LogOut,
   Menu,
   Moon,
   Plus,
   Shield,
   Sun,
-  Trash2,
   UserCheck,
   Users,
   X,
@@ -46,12 +48,15 @@ import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
   ensureUserProfile,
   purgeLegacySeededData,
-  resetAllLedgerData,
+  updateUserRole,
 } from './services/ledgerService';
 import {
   ADMIN_ACTIVATION_EMAILS,
   AgentRecord,
   AuditLogEntry,
+  isAdminOrSuper,
+  isPrimarySuperUserAccount,
+  isSuperUser,
   MonthlyConfirmation,
   OFFICIAL_TEAM_LEADERS,
   UserAccount,
@@ -71,7 +76,9 @@ function LedgerDashboard() {
   const isInviteSignupMode = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     return (
-      params.get('signup') === 'agent' || params.get('mode') === 'signup'
+      params.get('signup') === 'agent' ||
+      params.get('mode') === 'signup' ||
+      Boolean(params.get('invite'))
     );
   }, []);
 
@@ -113,9 +120,8 @@ function LedgerDashboard() {
   const [expandedPhoto, setExpandedPhoto] =
     useState<ExpandedPhotoTarget | null>(null);
   const [signupLinkOpen, setSignupLinkOpen] = useState(false);
-  const [resetModalOpen, setResetModalOpen] = useState(false);
-  const [resettingDb, setResettingDb] = useState(false);
-  const [resetError, setResetError] = useState('');
+  const [sendingVerification, setSendingVerification] = useState(false);
+  const autoPromotedSuperUids = useRef<Set<string>>(new Set());
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -230,7 +236,7 @@ function LedgerDashboard() {
 
     const buildQuery = (colName: string) => {
       const colRef = collection(db, colName);
-      if (userAccount.role === 'admin') {
+      if (isAdminOrSuper(userAccount.role)) {
         return colRef;
       }
       if (userAccount.role === 'team_leader') {
@@ -248,7 +254,7 @@ function LedgerDashboard() {
       return query(colRef, where('ownerUid', '==', userAccount.uid));
     };
 
-    if (userAccount.role === 'admin' && !cleanupChecked) {
+    if (isAdminOrSuper(userAccount.role) && !cleanupChecked) {
       setCleanupChecked(true);
       void purgeLegacySeededData().then((purged) => {
         if (purged > 0) {
@@ -296,12 +302,34 @@ function LedgerDashboard() {
       ),
     );
 
-    if (userAccount.role === 'admin') {
+    if (isAdminOrSuper(userAccount.role)) {
       unsubs.push(
         onSnapshot(
           collection(db, 'users'),
           (snap) => {
-            setPlatformUsers(snap.docs.map((d) => d.data() as UserAccount));
+            const list = snap.docs.map((d) => d.data() as UserAccount);
+            setPlatformUsers(list);
+
+            if (isSuperUser(userAccount.role)) {
+              for (const u of list) {
+                if (
+                  isPrimarySuperUserAccount(u) &&
+                  u.role !== 'super_user' &&
+                  !autoPromotedSuperUids.current.has(u.uid)
+                ) {
+                  autoPromotedSuperUids.current.add(u.uid);
+                  void updateUserRole(u, 'super_user', '', userAccount)
+                    .then(() => {
+                      showToast(
+                        `Promoted ${u.displayName || u.email} to Super User.`,
+                      );
+                    })
+                    .catch(() => {
+                      autoPromotedSuperUids.current.delete(u.uid);
+                    });
+                }
+              }
+            }
           },
           (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
         ),
@@ -390,7 +418,7 @@ function LedgerDashboard() {
   }
 
   const isStaff =
-    userAccount.role === 'admin' || userAccount.role === 'team_leader';
+    isAdminOrSuper(userAccount.role) || userAccount.role === 'team_leader';
   const roleTheme = getUserRoleTheme(userAccount.role);
   const profileInitials = (
     userAccount.displayName ||
@@ -411,7 +439,7 @@ function LedgerDashboard() {
           { id: 'agents', label: 'Agents', icon: Users },
           { id: 'verify', label: 'Verify Payments', icon: ClipboardCheck },
           { id: 'audit', label: 'Audit Trail', icon: History },
-          ...(userAccount.role === 'admin'
+          ...(isAdminOrSuper(userAccount.role)
             ? [{ id: 'access' as const, label: 'Team Access', icon: Shield }]
             : []),
         ]
@@ -422,26 +450,6 @@ function LedgerDashboard() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-  };
-
-  const handleConfirmResetDb = async () => {
-    if (!userAccount || userAccount.role !== 'admin') return;
-    setResetError('');
-    setResettingDb(true);
-    try {
-      const result = await resetAllLedgerData(userAccount);
-      setSelectedAgentId(null);
-      setResetModalOpen(false);
-      showToast(
-        `Database cleared: removed ${result.deletedAgents} agent(s), ${result.deletedConfirmations} confirmation(s), ${result.deletedDocuments} document(s), and ${result.deletedLogs} audit log(s).`,
-      );
-    } catch (err) {
-      setResetError(
-        err instanceof Error ? err.message : 'Unable to clear database.',
-      );
-    } finally {
-      setResettingDb(false);
-    }
   };
 
   return (
@@ -709,28 +717,13 @@ function LedgerDashboard() {
                 />
               )}
 
-              {activeView === 'audit' && (
-                <AuditTrailView
-                  auditLogs={auditLogs}
-                  isAdmin={userAccount.role === 'admin'}
-                  onResetDatabase={() => {
-                    setResetError('');
-                    setResetModalOpen(true);
-                  }}
-                />
-              )}
+              {activeView === 'audit' && <AuditTrailView auditLogs={auditLogs} />}
 
-              {activeView === 'access' && userAccount.role === 'admin' && (
+              {activeView === 'access' && isAdminOrSuper(userAccount.role) && (
                 <TeamAccessView
                   users={platformUsers}
                   actor={userAccount}
                   teamLeaderOptions={teamLeaderOptions}
-                  agentCount={agents.length}
-                  logCount={auditLogs.length}
-                  onResetDatabase={() => {
-                    setResetError('');
-                    setResetModalOpen(true);
-                  }}
                   onToast={showToast}
                 />
               )}
@@ -741,7 +734,7 @@ function LedgerDashboard() {
             <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
               <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-900">
                 <Shield className="w-5 h-5 text-[#0812B8]" />
-                <span>Grant Admin Role in Firestore</span>
+                <span>Grant Admin or Super User Role in Firestore</span>
               </div>
               <p className="text-sm text-slate-600 leading-relaxed">
                 Signed in as{' '}
@@ -753,6 +746,10 @@ function LedgerDashboard() {
                   role
                 </code>{' '}
                 field to{' '}
+                <code className="px-1.5 py-0.5 bg-slate-100 rounded text-xs font-mono">
+                  "super_user"
+                </code>{' '}
+                or{' '}
                 <code className="px-1.5 py-0.5 bg-slate-100 rounded text-xs font-mono">
                   "admin"
                 </code>{' '}
@@ -776,6 +773,37 @@ function LedgerDashboard() {
                 </button>
               </div>
               <div className="flex flex-wrap items-center gap-3">
+                {auth.currentUser && !auth.currentUser.emailVerified && (
+                  <button
+                    type="button"
+                    disabled={sendingVerification}
+                    onClick={() => {
+                      if (!auth.currentUser) return;
+                      setSendingVerification(true);
+                      void sendEmailVerification(auth.currentUser)
+                        .then(() =>
+                          showToast(
+                            `Verification email sent to ${userAccount.email}. Verify your inbox, then click Refresh & Check.`,
+                          ),
+                        )
+                        .catch((err) =>
+                          setAuthError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to send verification email.',
+                          ),
+                        )
+                        .finally(() => setSendingVerification(false));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>
+                      {sendingVerification
+                        ? 'Sending Verification...'
+                        : 'Send Verification Email'}
+                    </span>
+                  </button>
+                )}
                 <a
                   href={`https://console.firebase.google.com/project/grand-shadow-5f900/firestore/databases/ai-studio-c0c531e2-5306-4249-b62f-f7845f7dc03e/data/~2Fusers~2F${encodeURIComponent(userAccount.uid)}`}
                   target="_blank"
@@ -787,10 +815,26 @@ function LedgerDashboard() {
                 </a>
                 <button
                   type="button"
-                  onClick={() => window.location.reload()}
+                  onClick={() => {
+                    if (!auth.currentUser) {
+                      window.location.reload();
+                      return;
+                    }
+                    void auth.currentUser
+                      .reload()
+                      .then(() => auth.currentUser!.getIdToken(true))
+                      .then(() => ensureUserProfile(auth.currentUser!))
+                      .then((updated) => {
+                        setUserAccount(updated);
+                        if (updated.role === 'agent') {
+                          window.location.reload();
+                        }
+                      })
+                      .catch(() => window.location.reload());
+                  }}
                   className="inline-flex items-center px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
                 >
-                  Reload Dashboard
+                  Refresh &amp; Check
                 </button>
               </div>
             </div>
@@ -820,6 +864,7 @@ function LedgerDashboard() {
           confirmations={confirmations}
           auditLogs={auditLogs}
           activeCycle={activeCycle}
+          actor={userAccount}
           onClose={() => setSelectedAgentId(null)}
           onEditPersonal={(agent) => setFormModal({ mode: 'edit', agent })}
           onConfirmBanking={(agent, cycleMonth, existingConf) =>
@@ -827,6 +872,7 @@ function LedgerDashboard() {
           }
           onPreviewDoc={(docId, title) => setPreviewDoc({ docId, title })}
           onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+          onToast={showToast}
         />
       )}
 
@@ -867,81 +913,12 @@ function LedgerDashboard() {
       {signupLinkOpen && (
         <SignupLinkModal
           activeCycle={activeCycle}
+          actor={userAccount}
+          users={platformUsers}
           teamLeaderOptions={teamLeaderOptions}
           onClose={() => setSignupLinkOpen(false)}
           onToast={showToast}
         />
-      )}
-
-      {resetModalOpen && userAccount.role === 'admin' && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-red-600" />
-                <h3 className="text-base font-semibold text-slate-900">
-                  Reset Database for Clean Demo
-                </h3>
-              </div>
-              <button
-                type="button"
-                disabled={resettingDb}
-                onClick={() => setResetModalOpen(false)}
-                aria-label="Close modal"
-                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-6 space-y-4">
-              <p className="text-sm text-slate-700 leading-relaxed">
-                This will permanently delete all current test data so you can run your demo on a clean database:
-              </p>
-              <ul className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-1.5">
-                <li>
-                  • <span className="font-semibold text-slate-900">{agents.length}</span> agent profile{agents.length === 1 ? '' : 's'}
-                </li>
-                <li>
-                  • <span className="font-semibold text-slate-900">{confirmations.length}</span> banking confirmation{confirmations.length === 1 ? '' : 's'} & uploaded documents
-                </li>
-                <li>
-                  • <span className="font-semibold text-slate-900">{auditLogs.length}</span> audit trail log entr{auditLogs.length === 1 ? 'y' : 'ies'}
-                </li>
-              </ul>
-              <p className="text-xs text-slate-500">
-                Admin and Team Leader user accounts remain intact.
-              </p>
-              {resetError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
-                  {resetError}
-                </div>
-              )}
-              <div className="flex justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  disabled={resettingDb}
-                  onClick={() => setResetModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={resettingDb}
-                  onClick={() => void handleConfirmResetDb()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg cursor-pointer"
-                >
-                  {resettingDb ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Trash2 className="w-3.5 h-3.5" />
-                  )}
-                  <span>{resettingDb ? 'Clearing...' : 'Delete All Agents & Logs'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Toast Notification */}

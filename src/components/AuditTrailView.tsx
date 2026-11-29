@@ -1,12 +1,10 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Search, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { AuditActionType, AuditLogEntry } from '../types';
 import { formatTimestamp, toMillis } from '../utils/cycleUtils';
 
 interface AuditTrailViewProps {
   auditLogs: AuditLogEntry[];
-  isAdmin?: boolean;
-  onResetDatabase?: () => void;
 }
 
 const ACTION_LABELS: Record<AuditActionType, string> = {
@@ -15,17 +13,18 @@ const ACTION_LABELS: Record<AuditActionType, string> = {
   banking_updated: 'Banking Changed',
   monthly_confirmed: 'Banking Confirmed',
   document_uploaded: 'Document Uploaded',
-  payment_verified: 'Banking Verified',
+  documents_admin_verified: 'Admin Verified Docs',
+  documents_super_confirmed: 'Super User Confirmed Docs',
+  documents_verification_reset: 'Doc Verification Reset',
+  payment_admin_verified: 'Admin Verified Banking',
+  payment_verified: 'Super User Confirmed Banking',
   payment_rejected: 'Correction Requested',
   role_updated: 'Access Role Updated',
   user_status_updated: 'User Status Updated',
+  invite_claimed: 'Role Invite Claimed',
 };
 
-export function AuditTrailView({
-  auditLogs,
-  isAdmin,
-  onResetDatabase,
-}: AuditTrailViewProps) {
+export function AuditTrailView({ auditLogs }: AuditTrailViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState<'all' | AuditActionType>('all');
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -93,16 +92,6 @@ export function AuditTrailView({
           <span className="text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
             {filteredLogs.length} immutable entries
           </span>
-          {isAdmin && onResetDatabase && (
-            <button
-              type="button"
-              onClick={onResetDatabase}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear Agents & Logs</span>
-            </button>
-          )}
         </div>
       </div>
 

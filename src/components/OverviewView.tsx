@@ -31,7 +31,8 @@ export function OverviewView({
   const confirmedCount = cycleConfs.filter(
     (c) =>
       c.verificationStatus === 'confirmed' ||
-      c.verificationStatus === 'late_flagged',
+      c.verificationStatus === 'late_flagged' ||
+      c.verificationStatus === 'admin_verified',
   ).length;
   const rejectedCount = cycleConfs.filter(
     (c) => c.verificationStatus === 'rejected',
@@ -64,7 +65,8 @@ export function OverviewView({
       current.verified++;
     } else if (
       conf?.verificationStatus === 'confirmed' ||
-      conf?.verificationStatus === 'late_flagged'
+      conf?.verificationStatus === 'late_flagged' ||
+      conf?.verificationStatus === 'admin_verified'
     ) {
       current.needsReview++;
     } else {
@@ -99,20 +101,20 @@ export function OverviewView({
             {verifiedCount}
           </p>
           <p className="text-xs text-slate-500">
-            Banking details verified by Admin
+            Verified by Admin &amp; Super User
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Banking Confirmed</span>
+            <span>Awaiting Sign-Off</span>
             <CheckCircle2 className="w-4 h-4 text-blue-700" />
           </div>
           <p className="text-2xl font-bold font-mono tabular-nums text-blue-700">
             {confirmedCount}
           </p>
           <p className="text-xs text-slate-500">
-            Ready for Team Leader / Admin sign-off
+            Pending Admin / Super User confirmation
           </p>
         </div>
 

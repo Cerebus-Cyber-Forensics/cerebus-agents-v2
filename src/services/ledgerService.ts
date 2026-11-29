@@ -3,6 +3,8 @@ import {
   Auth,
   createUserWithEmailAndPassword,
   getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
   signOut,
   updateProfile,
   User,
@@ -37,14 +39,20 @@ import {
   AuditActionType,
   AuditChangeItem,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  BOOTSTRAPPED_SUPER_USER_NAME,
   CreateAgentResult,
   DocCategory,
   FIELD_LIMITS,
   GeneratedAgentCredentials,
   IdDocumentType,
+  isAdminOrSuper,
+  isPrimarySuperUserAccount,
+  isSuperUser,
   MonthlyConfirmation,
+  OFFICIAL_TEAM_LEADERS,
   ProcessedProfilePhoto,
   ProcessedUploadFile,
+  SignupInvite,
   TShirtSize,
   TShirtStyle,
   UserAccount,
@@ -219,7 +227,8 @@ export async function checkDuplicateBankDetails(
 
         if (
           reg.agentId &&
-          (options?.actorRole === 'admin' || options?.actorRole === 'team_leader')
+          (isAdminOrSuper(options?.actorRole) ||
+            options?.actorRole === 'team_leader')
         ) {
           try {
             const agentSnap = await getDoc(doc(db, 'agents', reg.agentId));
@@ -254,7 +263,7 @@ export async function checkDuplicateBankDetails(
 
   if (options?.includeCollectionScan && auth.currentUser) {
     try {
-      if (options.actorRole === 'admin') {
+      if (isAdminOrSuper(options.actorRole)) {
         const agentsSnap = await getDocs(collection(db, 'agents'));
         for (const docSnap of agentsSnap.docs) {
           const existingAgent = docSnap.data() as AgentRecord;
@@ -327,8 +336,12 @@ export async function ensureUserProfile(
     (firebaseUser.email || '').toLowerCase(),
     FIELD_LIMITS.email,
   );
+  const defaultName =
+    email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+      ? BOOTSTRAPPED_SUPER_USER_NAME
+      : email.split('@')[0] || 'Cerebus User';
   const displayName = sanitizeStr(
-    firebaseUser.displayName || email.split('@')[0] || 'Cerebus User',
+    firebaseUser.displayName || defaultName,
     120,
   );
   const userRef = doc(db, 'users', uid);
@@ -353,23 +366,36 @@ export async function ensureUserProfile(
         return account;
       }
 
-      const shouldPromoteBootstrappedAdmin =
+      const shouldPromoteBootstrappedSuperUser =
         firebaseUser.emailVerified &&
         email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase() &&
-        account.role !== 'admin';
+        account.role !== 'super_user';
       const existingSignInMs = account.lastSignInAt
         ? toMillis(account.lastSignInAt)
         : 0;
       const shouldSyncLastSignIn =
         !account.lastSignInAt ||
         Math.abs(authSignInMs - existingSignInMs) >= 1000;
+      const needsFirstSignInFlag =
+        account.hasSignedIn !== true || !account.firstSignInAt;
 
-      if (shouldPromoteBootstrappedAdmin || shouldSyncLastSignIn) {
+      if (
+        shouldPromoteBootstrappedSuperUser ||
+        shouldSyncLastSignIn ||
+        needsFirstSignInFlag
+      ) {
+        const resolvedFirstSignInAt =
+          account.firstSignInAt ||
+          (account.lastSignInAt ? account.lastSignInAt : authSignInTs);
         const patch: Record<string, unknown> = {
           updatedAt: serverTimestamp(),
         };
-        if (shouldPromoteBootstrappedAdmin) {
-          patch.role = 'admin';
+        if (shouldPromoteBootstrappedSuperUser) {
+          patch.role = 'super_user';
+        }
+        if (needsFirstSignInFlag) {
+          patch.hasSignedIn = true;
+          patch.firstSignInAt = resolvedFirstSignInAt;
         }
         if (shouldSyncLastSignIn) {
           patch.lastSignInAt = authSignInTs;
@@ -377,7 +403,12 @@ export async function ensureUserProfile(
         await updateDoc(userRef, patch);
         account = {
           ...account,
-          ...(shouldPromoteBootstrappedAdmin ? { role: 'admin' as UserRole } : {}),
+          ...(shouldPromoteBootstrappedSuperUser
+            ? { role: 'super_user' as UserRole }
+            : {}),
+          ...(needsFirstSignInFlag
+            ? { hasSignedIn: true, firstSignInAt: resolvedFirstSignInAt }
+            : {}),
           ...(shouldSyncLastSignIn ? { lastSignInAt: authSignInTs } : {}),
         };
       }
@@ -385,7 +416,7 @@ export async function ensureUserProfile(
       const initialRole: UserRole =
         firebaseUser.emailVerified &&
         email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
-          ? 'admin'
+          ? 'super_user'
           : 'agent';
       const newProfile = {
         uid,
@@ -397,6 +428,8 @@ export async function ensureUserProfile(
         accountStatus: 'active' as UserAccountStatus,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
+        hasSignedIn: true,
+        firstSignInAt: authSignInTs,
         lastSignInAt: authSignInTs,
       };
       await setDoc(userRef, newProfile);
@@ -615,7 +648,7 @@ async function provisionAgentAuthAccount(
 export async function createAgentWithDocsAndLog(
   input: AgentFormInput,
   actor: UserAccount,
-  options?: { selfSignup?: boolean; publicSignup?: boolean },
+  options?: { selfSignup?: boolean; publicSignup?: boolean; inviteId?: string },
 ): Promise<CreateAgentResult> {
   const agentId = makeId('agt');
   const emailAddress = sanitizeNoSpaces(
@@ -624,6 +657,18 @@ export async function createAgentWithDocsAndLog(
   );
   const fullName = getAgentFullName(input);
   const cycleMonth = input.cycleMonth;
+
+  const normalizedFullName = fullName.trim().toLowerCase();
+  const matchingOfficialTl = OFFICIAL_TEAM_LEADERS.find(
+    (tl) => tl.toLowerCase() === normalizedFullName,
+  );
+  if (
+    matchingOfficialTl &&
+    input.cerebusTeamLeader.trim().toLowerCase() !==
+      matchingOfficialTl.toLowerCase()
+  ) {
+    throw new Error('A team leader cannot belong to another team leader.');
+  }
 
   const dupCheck = await checkDuplicateBankDetails(
     input.bankNameAndCode,
@@ -840,6 +885,15 @@ export async function createAgentWithDocsAndLog(
     photoThumbUrl,
     ...locationFields,
     status: options?.selfSignup || options?.publicSignup ? 'active' : input.status,
+    docsAdminConfirmed: false,
+    docsAdminConfirmedByUid: '',
+    docsAdminConfirmedByName: '',
+    docsAdminConfirmedAt: '',
+    docsSuperConfirmed: false,
+    docsSuperConfirmedByUid: '',
+    docsSuperConfirmedByName: '',
+    docsSuperConfirmedAt: '',
+    docsVerificationNotes: '',
   };
 
   const confirmationId = `${agentId}_${cycleMonth}`;
@@ -874,6 +928,14 @@ export async function createAgentWithDocsAndLog(
     verifiedByName: '',
     verifiedAt: '',
     reviewerNotes: '',
+    adminConfirmed: false,
+    adminConfirmedByUid: '',
+    adminConfirmedByName: '',
+    adminConfirmedAt: '',
+    superConfirmed: false,
+    superConfirmedByUid: '',
+    superConfirmedByName: '',
+    superConfirmedAt: '',
     ...locationFields,
   };
 
@@ -941,6 +1003,35 @@ export async function createAgentWithDocsAndLog(
     });
   }
 
+  let claimedInvite: SignupInvite | null = null;
+  if (options?.publicSignup && provisioned && options?.inviteId) {
+    const invSnap = await getDoc(
+      doc(targetDb, 'signup_invites', options.inviteId),
+    );
+    if (!invSnap.exists()) {
+      await provisioned.user.delete().catch(() => {});
+      await signOut(provisioned.secondaryAuth).catch(() => {});
+      await terminate(provisioned.secondaryDb).catch(() => {});
+      await deleteApp(provisioned.secondaryApp).catch(() => {});
+      throw new Error('This signup invitation link does not exist.');
+    }
+    const inv = invSnap.data() as SignupInvite;
+    if (
+      !inv.active ||
+      inv.role !== 'agent' ||
+      (inv.maxUses > 0 && inv.usedCount >= inv.maxUses)
+    ) {
+      await provisioned.user.delete().catch(() => {});
+      await signOut(provisioned.secondaryAuth).catch(() => {});
+      await terminate(provisioned.secondaryDb).catch(() => {});
+      await deleteApp(provisioned.secondaryApp).catch(() => {});
+      throw new Error(
+        'This signup invitation link is no longer active or has reached its usage limit.',
+      );
+    }
+    claimedInvite = inv;
+  }
+
   let currentWritePath = `agents/${agentId}`;
   try {
     // Commit 1: Core agent record + user profile (keeps Firestore rule lookups minimal)
@@ -954,10 +1045,29 @@ export async function createAgentWithDocsAndLog(
         role: 'agent',
         teamLeaderName: '',
         linkedAgentId: agentId,
+        ...(claimedInvite ? { inviteId: claimedInvite.inviteId } : {}),
         accountStatus: 'active' as UserAccountStatus,
+        hasSignedIn: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (claimedInvite) {
+        const nextUsed = claimedInvite.usedCount + 1;
+        const nextActive =
+          claimedInvite.maxUses > 0 && nextUsed >= claimedInvite.maxUses
+            ? false
+            : true;
+        coreBatch.update(
+          doc(targetDb, 'signup_invites', claimedInvite.inviteId),
+          {
+            usedCount: nextUsed,
+            lastUsedByUid: provisioned.user.uid,
+            lastUsedAt: serverTimestamp(),
+            active: nextActive,
+            updatedAt: serverTimestamp(),
+          },
+        );
+      }
     } else if (
       options?.selfSignup &&
       !options?.publicSignup &&
@@ -981,6 +1091,7 @@ export async function createAgentWithDocsAndLog(
         teamLeaderName: '',
         linkedAgentId: agentId,
         accountStatus: 'active' as UserAccountStatus,
+        hasSignedIn: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1111,7 +1222,28 @@ export async function updateAgentPersonalInfoAndDocs(
     ),
   };
 
-  if (actor.role === 'admin') {
+  if (isAdminOrSuper(actor.role)) {
+    const nextTl = sanitizeStr(
+      updates.cerebusTeamLeader ?? existingAgent.cerebusTeamLeader,
+      FIELD_LIMITS.cerebusTeamLeader,
+    );
+    const nextFullName = getAgentFullName({
+      firstName: String(nextPersonal.firstName || existingAgent.firstName),
+      middleNames: String(nextPersonal.middleNames ?? existingAgent.middleNames),
+      surname: String(nextPersonal.surname || existingAgent.surname),
+    })
+      .trim()
+      .toLowerCase();
+    const matchingOfficialTl = OFFICIAL_TEAM_LEADERS.find(
+      (tl) => tl.toLowerCase() === nextFullName,
+    );
+    if (
+      matchingOfficialTl &&
+      nextTl.toLowerCase() !== matchingOfficialTl.toLowerCase()
+    ) {
+      throw new Error('A team leader cannot belong to another team leader.');
+    }
+
     nextPersonal.emailAddress = sanitizeNoSpaces(
       (updates.emailAddress ?? existingAgent.emailAddress).toLowerCase(),
       FIELD_LIMITS.email,
@@ -1120,10 +1252,7 @@ export async function updateAgentPersonalInfoAndDocs(
       (updates.cerebusAgentCode ?? existingAgent.cerebusAgentCode).toUpperCase(),
       FIELD_LIMITS.cerebusAgentCode,
     );
-    nextPersonal.cerebusTeamLeader = sanitizeStr(
-      updates.cerebusTeamLeader ?? existingAgent.cerebusTeamLeader,
-      FIELD_LIMITS.cerebusTeamLeader,
-    );
+    nextPersonal.cerebusTeamLeader = nextTl;
     nextPersonal.status = updates.status ?? existingAgent.status;
   } else if (actor.role === 'team_leader') {
     nextPersonal.status = updates.status ?? existingAgent.status;
@@ -1243,6 +1372,17 @@ export async function updateAgentPersonalInfoAndDocs(
   }
 
   if (changes.length === 0) return;
+
+  if (updates.idFile || updates.contractFile || updates.photoFile) {
+    nextPersonal.docsAdminConfirmed = false;
+    nextPersonal.docsAdminConfirmedByUid = '';
+    nextPersonal.docsAdminConfirmedByName = '';
+    nextPersonal.docsAdminConfirmedAt = '';
+    nextPersonal.docsSuperConfirmed = false;
+    nextPersonal.docsSuperConfirmedByUid = '';
+    nextPersonal.docsSuperConfirmedByName = '';
+    nextPersonal.docsSuperConfirmedAt = '';
+  }
 
   if (actor.role === 'agent' && existingAgent.ownerUid !== actor.uid) {
     nextPersonal.ownerUid = actor.uid;
@@ -1494,7 +1634,7 @@ export async function submitMonthlyBankConfirmation(
       actorRole: actor.role,
       teamLeaderName: actor.teamLeaderName,
       includeCollectionScan:
-        actor.role === 'admin' || actor.role === 'team_leader',
+        isAdminOrSuper(actor.role) || actor.role === 'team_leader',
     },
   );
   if (dupCheck.isDuplicate) {
@@ -1573,6 +1713,14 @@ export async function submitMonthlyBankConfirmation(
       verificationStatus,
       submittedByUid: actor.uid,
       submittedByName: actorDisplayName,
+      adminConfirmed: false,
+      adminConfirmedByUid: '',
+      adminConfirmedByName: '',
+      adminConfirmedAt: '',
+      superConfirmed: false,
+      superConfirmedByUid: '',
+      superConfirmedByName: '',
+      superConfirmedAt: '',
       ...locationFields,
       updatedAt: serverTimestamp(),
     });
@@ -1603,6 +1751,14 @@ export async function submitMonthlyBankConfirmation(
       verifiedByName: '',
       verifiedAt: '',
       reviewerNotes: '',
+      adminConfirmed: false,
+      adminConfirmedByUid: '',
+      adminConfirmedByName: '',
+      adminConfirmedAt: '',
+      superConfirmed: false,
+      superConfirmedByUid: '',
+      superConfirmedByName: '',
+      superConfirmedAt: '',
       ...locationFields,
     });
   }
@@ -1736,22 +1892,43 @@ export async function submitMonthlyBankConfirmation(
   }
 }
 
-export async function verifyOrRejectMonthlyPayment(
-  confirmation: MonthlyConfirmation,
-  decision: 'verified' | 'rejected',
-  reviewerNotes: string,
+export async function verifyAgentDocumentsByAdmin(
+  agent: AgentRecord,
+  notes: string,
   actor: UserAccount,
 ): Promise<void> {
+  if (actor.role !== 'admin') {
+    throw new Error(
+      'Only an Admin user can verify and confirm agent documents before Super User confirmation.',
+    );
+  }
+  const hasAnyDoc = Boolean(
+    agent.idDocId ||
+      agent.contractDocId ||
+      agent.photoDocId ||
+      agent.latestBankDocId,
+  );
+  if (!hasAnyDoc) {
+    throw new Error(
+      'This agent has no uploaded compliance documents on file to verify.',
+    );
+  }
+
   const batch = writeBatch(db);
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
-  const notes = sanitizeStr(reviewerNotes, FIELD_LIMITS.reviewerNotes);
+  const cleanNotes = sanitizeStr(notes, FIELD_LIMITS.reviewerNotes);
+  const actorName = sanitizeStr(actor.displayName, 120);
 
-  batch.update(doc(db, 'monthly_confirmations', confirmation.confirmationId), {
-    verificationStatus: decision,
-    verifiedByUid: actor.uid,
-    verifiedByName: sanitizeStr(actor.displayName, 120),
-    verifiedAt: nowIso,
-    reviewerNotes: notes,
+  batch.update(doc(db, 'agents', agent.agentId), {
+    docsAdminConfirmed: true,
+    docsAdminConfirmedByUid: actor.uid,
+    docsAdminConfirmedByName: actorName,
+    docsAdminConfirmedAt: nowIso,
+    docsSuperConfirmed: false,
+    docsSuperConfirmedByUid: '',
+    docsSuperConfirmedByName: '',
+    docsSuperConfirmedAt: '',
+    docsVerificationNotes: cleanNotes,
     updatedAt: serverTimestamp(),
   });
 
@@ -1760,7 +1937,311 @@ export async function verifyOrRejectMonthlyPayment(
     logId,
     timestamp: serverTimestamp(),
     actorUid: actor.uid,
-    actorName: sanitizeStr(actor.displayName, 120),
+    actorName,
+    actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    actorRole: actor.role,
+    agentId: agent.agentId,
+    ownerUid: agent.ownerUid,
+    emailAddress: agent.emailAddress,
+    agentCode: agent.cerebusAgentCode,
+    agentName: sanitizeStr(getAgentFullName(agent), 200),
+    cerebusTeamLeader: agent.cerebusTeamLeader,
+    actionType: 'documents_admin_verified' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `Admin ${actor.displayName} verified and confirmed compliance documents for ${agent.cerebusAgentCode}. Ready for Super User confirmation.`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: 'Admin document verification',
+        previousValue: agent.docsAdminConfirmed ? 'Confirmed' : 'Not Confirmed',
+        newValue: 'Confirmed',
+      },
+      ...(cleanNotes
+        ? [
+            {
+              field: 'Document review notes',
+              previousValue: agent.docsVerificationNotes || '(none)',
+              newValue: cleanNotes,
+            },
+          ]
+        : []),
+    ],
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `agents/${agent.agentId}`,
+    );
+  }
+}
+
+export async function confirmAgentDocumentsBySuperUser(
+  agent: AgentRecord,
+  notes: string,
+  actor: UserAccount,
+): Promise<void> {
+  if (!isSuperUser(actor.role)) {
+    throw new Error(
+      'Only a Super User can perform final confirmation of agent documents.',
+    );
+  }
+  if (agent.docsAdminConfirmed !== true) {
+    throw new Error(
+      'Admin must verify and confirm this agent’s documents before Super User can confirm them.',
+    );
+  }
+
+  const batch = writeBatch(db);
+  const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
+  const cleanNotes = sanitizeStr(
+    notes || agent.docsVerificationNotes || '',
+    FIELD_LIMITS.reviewerNotes,
+  );
+  const actorName = sanitizeStr(actor.displayName, 120);
+
+  batch.update(doc(db, 'agents', agent.agentId), {
+    docsAdminConfirmed: true,
+    docsSuperConfirmed: true,
+    docsSuperConfirmedByUid: actor.uid,
+    docsSuperConfirmedByName: actorName,
+    docsSuperConfirmedAt: nowIso,
+    docsVerificationNotes: cleanNotes,
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeId('log');
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: serverTimestamp(),
+    actorUid: actor.uid,
+    actorName,
+    actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    actorRole: actor.role,
+    agentId: agent.agentId,
+    ownerUid: agent.ownerUid,
+    emailAddress: agent.emailAddress,
+    agentCode: agent.cerebusAgentCode,
+    agentName: sanitizeStr(getAgentFullName(agent), 200),
+    cerebusTeamLeader: agent.cerebusTeamLeader,
+    actionType: 'documents_super_confirmed' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `Super User ${actor.displayName} gave final confirmation for ${agent.cerebusAgentCode} compliance documents.`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: 'Super User document confirmation',
+        previousValue: agent.docsSuperConfirmed ? 'Confirmed' : 'Not Confirmed',
+        newValue: 'Confirmed',
+      },
+      ...(cleanNotes
+        ? [
+            {
+              field: 'Document review notes',
+              previousValue: agent.docsVerificationNotes || '(none)',
+              newValue: cleanNotes,
+            },
+          ]
+        : []),
+    ],
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `agents/${agent.agentId}`,
+    );
+  }
+}
+
+export async function resetAgentDocumentsVerification(
+  agent: AgentRecord,
+  notes: string,
+  actor: UserAccount,
+): Promise<void> {
+  if (!isAdminOrSuper(actor.role)) {
+    throw new Error(
+      'Only Admins and Super Users can reset document verification status.',
+    );
+  }
+  const cleanNotes = sanitizeStr(notes, FIELD_LIMITS.reviewerNotes);
+  if (!cleanNotes) {
+    throw new Error(
+      'Please provide a reason note before resetting document verification.',
+    );
+  }
+
+  const batch = writeBatch(db);
+  const actorName = sanitizeStr(actor.displayName, 120);
+
+  batch.update(doc(db, 'agents', agent.agentId), {
+    docsAdminConfirmed: false,
+    docsAdminConfirmedByUid: '',
+    docsAdminConfirmedByName: '',
+    docsAdminConfirmedAt: '',
+    docsSuperConfirmed: false,
+    docsSuperConfirmedByUid: '',
+    docsSuperConfirmedByName: '',
+    docsSuperConfirmedAt: '',
+    docsVerificationNotes: cleanNotes,
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeId('log');
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: serverTimestamp(),
+    actorUid: actor.uid,
+    actorName,
+    actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    actorRole: actor.role,
+    agentId: agent.agentId,
+    ownerUid: agent.ownerUid,
+    emailAddress: agent.emailAddress,
+    agentCode: agent.cerebusAgentCode,
+    agentName: sanitizeStr(getAgentFullName(agent), 200),
+    cerebusTeamLeader: agent.cerebusTeamLeader,
+    actionType: 'documents_verification_reset' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `${actor.displayName} reset document confirmation flags for ${agent.cerebusAgentCode}: ${cleanNotes}`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: 'Admin document verification',
+        previousValue: agent.docsAdminConfirmed ? 'Confirmed' : 'Not Confirmed',
+        newValue: 'Not Confirmed',
+      },
+      {
+        field: 'Super User document confirmation',
+        previousValue: agent.docsSuperConfirmed ? 'Confirmed' : 'Not Confirmed',
+        newValue: 'Not Confirmed',
+      },
+      {
+        field: 'Document review notes',
+        previousValue: agent.docsVerificationNotes || '(none)',
+        newValue: cleanNotes,
+      },
+    ],
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `agents/${agent.agentId}`,
+    );
+  }
+}
+
+export async function verifyOrRejectMonthlyPayment(
+  confirmation: MonthlyConfirmation,
+  decision: 'admin_verified' | 'verified' | 'rejected',
+  reviewerNotes: string,
+  actor: UserAccount,
+): Promise<void> {
+  if (decision === 'admin_verified' && actor.role !== 'admin') {
+    throw new Error(
+      'Only an Admin can verify and confirm banking documents before Super User confirmation.',
+    );
+  }
+  if (decision === 'verified') {
+    if (!isSuperUser(actor.role)) {
+      throw new Error(
+        'Only a Super User can give final confirmation after Admin verification.',
+      );
+    }
+    const isAdminConfirmed =
+      confirmation.verificationStatus === 'admin_verified' ||
+      confirmation.adminConfirmed === true;
+    if (!isAdminConfirmed) {
+      throw new Error(
+        'Admin must verify and confirm this agent’s banking documents before Super User can confirm them.',
+      );
+    }
+  }
+
+  const batch = writeBatch(db);
+  const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
+  const notes = sanitizeStr(reviewerNotes, FIELD_LIMITS.reviewerNotes);
+  const actorName = sanitizeStr(actor.displayName, 120);
+
+  const updateFields: Record<string, unknown> = {
+    verificationStatus: decision,
+    verifiedByUid: actor.uid,
+    verifiedByName: actorName,
+    verifiedAt: nowIso,
+    reviewerNotes: notes,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (decision === 'admin_verified') {
+    updateFields.adminConfirmed = true;
+    updateFields.adminConfirmedByUid = actor.uid;
+    updateFields.adminConfirmedByName = actorName;
+    updateFields.adminConfirmedAt = nowIso;
+    updateFields.superConfirmed = false;
+    updateFields.superConfirmedByUid = '';
+    updateFields.superConfirmedByName = '';
+    updateFields.superConfirmedAt = '';
+  } else if (decision === 'verified') {
+    updateFields.adminConfirmed = true;
+    updateFields.superConfirmed = true;
+    updateFields.superConfirmedByUid = actor.uid;
+    updateFields.superConfirmedByName = actorName;
+    updateFields.superConfirmedAt = nowIso;
+  } else {
+    updateFields.adminConfirmed = false;
+    updateFields.adminConfirmedByUid = '';
+    updateFields.adminConfirmedByName = '';
+    updateFields.adminConfirmedAt = '';
+    updateFields.superConfirmed = false;
+    updateFields.superConfirmedByUid = '';
+    updateFields.superConfirmedByName = '';
+    updateFields.superConfirmedAt = '';
+  }
+
+  batch.update(
+    doc(db, 'monthly_confirmations', confirmation.confirmationId),
+    updateFields,
+  );
+
+  const actionType: AuditActionType =
+    decision === 'admin_verified'
+      ? 'payment_admin_verified'
+      : decision === 'verified'
+        ? 'payment_verified'
+        : 'payment_rejected';
+
+  const summary =
+    decision === 'admin_verified'
+      ? `Admin ${actor.displayName} verified and confirmed banking documents for ${confirmation.agentCode}.`
+      : decision === 'verified'
+        ? `Super User ${actor.displayName} confirmed banking details for ${confirmation.agentCode}.`
+        : `${actor.displayName} flagged ${confirmation.agentCode} for banking correction: ${notes || 'Details require update'}.`;
+
+  const logId = makeId('log');
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: serverTimestamp(),
+    actorUid: actor.uid,
+    actorName,
     actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
     actorRole: actor.role,
     agentId: confirmation.agentId,
@@ -1769,17 +2250,10 @@ export async function verifyOrRejectMonthlyPayment(
     agentCode: confirmation.agentCode,
     agentName: confirmation.agentName,
     cerebusTeamLeader: confirmation.cerebusTeamLeader,
-    actionType: (decision === 'verified'
-      ? 'payment_verified'
-      : 'payment_rejected') as AuditActionType,
+    actionType,
     cycleMonth: confirmation.cycleMonth,
     isLateAfterCutoff: false,
-    summary: sanitizeStr(
-      decision === 'verified'
-        ? `${actor.displayName} verified banking details for ${confirmation.agentCode}.`
-        : `${actor.displayName} flagged ${confirmation.agentCode} for banking correction: ${notes || 'Details require update'}.`,
-      FIELD_LIMITS.summary,
-    ),
+    summary: sanitizeStr(summary, FIELD_LIMITS.summary),
     changes: [
       {
         field: 'Verification status',
@@ -1814,26 +2288,57 @@ export async function batchVerifyMonthlyPayments(
   actor: UserAccount,
   notesByConf: Record<string, string> = {},
 ): Promise<number> {
-  const uniquePending = Array.from(
+  const actorIsSuper = isSuperUser(actor.role);
+  const actorIsAdmin = actor.role === 'admin';
+
+  if (!actorIsSuper && !actorIsAdmin) {
+    throw new Error(
+      'Only Admins and Super Users can batch confirm banking records.',
+    );
+  }
+
+  const eligible = Array.from(
     new Map(
       confirmations
-        .filter((c) => c.verificationStatus !== 'verified')
+        .filter((c) => {
+          if (actorIsAdmin) {
+            return (
+              c.verificationStatus !== 'admin_verified' &&
+              c.verificationStatus !== 'verified'
+            );
+          }
+          return (
+            c.verificationStatus === 'admin_verified' ||
+            c.adminConfirmed === true
+          ) && c.verificationStatus !== 'verified';
+        })
         .map((c) => [c.confirmationId, c]),
     ).values(),
   );
 
-  if (uniquePending.length === 0) {
+  if (eligible.length === 0) {
+    if (actorIsSuper) {
+      throw new Error(
+        'No selected records are Admin-verified yet. Admin must verify and confirm documents before Super User can confirm them.',
+      );
+    }
     return 0;
   }
 
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
   const actorName = sanitizeStr(actor.displayName, 120);
   const actorEmail = sanitizeStr(actor.email, FIELD_LIMITS.email);
+  const nextStatus: VerificationStatus = actorIsAdmin
+    ? 'admin_verified'
+    : 'verified';
+  const actionType: AuditActionType = actorIsAdmin
+    ? 'payment_admin_verified'
+    : 'payment_verified';
 
   // 2 Firestore writes per confirmation (update confirmation + create audit log); chunk at 4 (8 ops <= 20 rule lookup limit)
   const CHUNK_SIZE = 4;
-  for (let i = 0; i < uniquePending.length; i += CHUNK_SIZE) {
-    const chunk = uniquePending.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < eligible.length; i += CHUNK_SIZE) {
+    const chunk = eligible.slice(i, i + CHUNK_SIZE);
     const batch = writeBatch(db);
 
     for (const confirmation of chunk) {
@@ -1843,16 +2348,35 @@ export async function batchVerifyMonthlyPayments(
         '';
       const notes = sanitizeStr(rawNote.trim(), FIELD_LIMITS.reviewerNotes);
 
+      const updateFields: Record<string, unknown> = {
+        verificationStatus: nextStatus,
+        verifiedByUid: actor.uid,
+        verifiedByName: actorName,
+        verifiedAt: nowIso,
+        reviewerNotes: notes,
+        updatedAt: serverTimestamp(),
+      };
+
+      if (actorIsAdmin) {
+        updateFields.adminConfirmed = true;
+        updateFields.adminConfirmedByUid = actor.uid;
+        updateFields.adminConfirmedByName = actorName;
+        updateFields.adminConfirmedAt = nowIso;
+        updateFields.superConfirmed = false;
+        updateFields.superConfirmedByUid = '';
+        updateFields.superConfirmedByName = '';
+        updateFields.superConfirmedAt = '';
+      } else {
+        updateFields.adminConfirmed = true;
+        updateFields.superConfirmed = true;
+        updateFields.superConfirmedByUid = actor.uid;
+        updateFields.superConfirmedByName = actorName;
+        updateFields.superConfirmedAt = nowIso;
+      }
+
       batch.update(
         doc(db, 'monthly_confirmations', confirmation.confirmationId),
-        {
-          verificationStatus: 'verified',
-          verifiedByUid: actor.uid,
-          verifiedByName: actorName,
-          verifiedAt: nowIso,
-          reviewerNotes: notes,
-          updatedAt: serverTimestamp(),
-        },
+        updateFields,
       );
 
       const logId = makeId('log');
@@ -1869,18 +2393,20 @@ export async function batchVerifyMonthlyPayments(
         agentCode: confirmation.agentCode,
         agentName: confirmation.agentName,
         cerebusTeamLeader: confirmation.cerebusTeamLeader,
-        actionType: 'payment_verified' as AuditActionType,
+        actionType,
         cycleMonth: confirmation.cycleMonth,
         isLateAfterCutoff: false,
         summary: sanitizeStr(
-          `${actor.displayName} batch-verified banking details for ${confirmation.agentCode}.`,
+          actorIsAdmin
+            ? `Admin ${actor.displayName} batch-verified banking documents for ${confirmation.agentCode}.`
+            : `Super User ${actor.displayName} batch-confirmed banking details for ${confirmation.agentCode}.`,
           FIELD_LIMITS.summary,
         ),
         changes: [
           {
             field: 'Verification status',
             previousValue: confirmation.verificationStatus,
-            newValue: 'verified',
+            newValue: nextStatus,
           },
           ...(notes
             ? [
@@ -1906,7 +2432,7 @@ export async function batchVerifyMonthlyPayments(
     }
   }
 
-  return uniquePending.length;
+  return eligible.length;
 }
 
 export async function updateUserRole(
@@ -1915,10 +2441,108 @@ export async function updateUserRole(
   teamLeaderName: string,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isAdminOrSuper(actor.role)) {
+    throw new Error('Only Super Users and Administrators can update user roles.');
+  }
+  if (
+    isPrimarySuperUserAccount(targetUser) &&
+    role !== 'super_user'
+  ) {
+    throw new Error(
+      `${BOOTSTRAPPED_SUPER_USER_NAME} (${BOOTSTRAPPED_ADMIN_EMAIL}) is the primary Super User and cannot be demoted.`,
+    );
+  }
+  if (
+    !isSuperUser(actor.role) &&
+    (isAdminOrSuper(targetUser.role) || isAdminOrSuper(role))
+  ) {
+    throw new Error(
+      'Only a Super User can assign, modify, or revoke Admin and Super User roles.',
+    );
+  }
+
+  const normalizedTeamLeader =
+    role === 'team_leader' ? sanitizeStr(teamLeaderName, 120) : '';
+
+  if (role === 'team_leader') {
+    if (!normalizedTeamLeader) {
+      throw new Error('Please select a Team Leader scope.');
+    }
+
+    const normalizedTargetName = (targetUser.displayName || '')
+      .trim()
+      .toLowerCase();
+    const matchingOfficial = OFFICIAL_TEAM_LEADERS.find(
+      (tl) => tl.toLowerCase() === normalizedTargetName,
+    );
+    if (
+      matchingOfficial &&
+      normalizedTeamLeader.toLowerCase() !== matchingOfficial.toLowerCase()
+    ) {
+      throw new Error(
+        `A team leader cannot belong to another team leader (${matchingOfficial} cannot be assigned under ${normalizedTeamLeader}).`,
+      );
+    }
+
+    const existingLeadersSnap = await getDocs(
+      query(
+        collection(db, 'users'),
+        where('role', '==', 'team_leader'),
+        where('teamLeaderName', '==', normalizedTeamLeader),
+      ),
+    );
+    const conflictUser = existingLeadersSnap.docs.find(
+      (d) => d.id !== targetUser.uid,
+    );
+    if (conflictUser) {
+      throw new Error(
+        `"${normalizedTeamLeader}" is already assigned to another team leader account. A team leader cannot belong to another team leader.`,
+      );
+    }
+
+    if (targetUser.linkedAgentId) {
+      const linkedAgentSnap = await getDoc(
+        doc(db, 'agents', targetUser.linkedAgentId),
+      );
+      if (linkedAgentSnap.exists()) {
+        const linkedAgent = linkedAgentSnap.data() as AgentRecord;
+        if (
+          linkedAgent.cerebusTeamLeader &&
+          linkedAgent.cerebusTeamLeader.toLowerCase() !==
+            normalizedTeamLeader.toLowerCase()
+        ) {
+          throw new Error(
+            `This user belongs to team leader "${linkedAgent.cerebusTeamLeader}" in the agent directory. A team leader cannot belong to another team leader.`,
+          );
+        }
+      }
+    } else if (targetUser.email) {
+      const linkedSnap = await getDocs(
+        query(
+          collection(db, 'agents'),
+          where('emailAddress', '==', targetUser.email.toLowerCase()),
+          limit(1),
+        ),
+      );
+      if (!linkedSnap.empty) {
+        const linkedAgent = linkedSnap.docs[0].data() as AgentRecord;
+        if (
+          linkedAgent.cerebusTeamLeader &&
+          linkedAgent.cerebusTeamLeader.toLowerCase() !==
+            normalizedTeamLeader.toLowerCase()
+        ) {
+          throw new Error(
+            `This user belongs to team leader "${linkedAgent.cerebusTeamLeader}" in the agent directory. A team leader cannot belong to another team leader.`,
+          );
+        }
+      }
+    }
+  }
+
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', targetUser.uid), {
     role,
-    teamLeaderName: sanitizeStr(teamLeaderName, 120),
+    teamLeaderName: normalizedTeamLeader,
     updatedAt: serverTimestamp(),
   });
 
@@ -1935,12 +2559,12 @@ export async function updateUserRole(
     emailAddress: targetUser.email,
     agentCode: 'ACCESS',
     agentName: targetUser.displayName,
-    cerebusTeamLeader: sanitizeStr(teamLeaderName || 'Operations', 120),
+    cerebusTeamLeader: sanitizeStr(normalizedTeamLeader || 'Operations', 120),
     actionType: 'role_updated' as AuditActionType,
     cycleMonth: '',
     isLateAfterCutoff: false,
     summary: sanitizeStr(
-      `${actor.displayName} set ${targetUser.email} role to ${role}${teamLeaderName ? ` (${teamLeaderName})` : ''}.`,
+      `${actor.displayName} set ${targetUser.email} role to ${role}${normalizedTeamLeader ? ` (${normalizedTeamLeader})` : ''}.`,
       FIELD_LIMITS.summary,
     ),
     changes: [
@@ -1949,12 +2573,12 @@ export async function updateUserRole(
         previousValue: targetUser.role,
         newValue: role,
       },
-      ...(teamLeaderName !== (targetUser.teamLeaderName || '')
+      ...(normalizedTeamLeader !== (targetUser.teamLeaderName || '')
         ? [
             {
               field: 'Assigned team leader',
               previousValue: targetUser.teamLeaderName || '(none)',
-              newValue: teamLeaderName || '(none)',
+              newValue: normalizedTeamLeader || '(none)',
             },
           ]
         : []),
@@ -1973,16 +2597,19 @@ export async function updateUserRole(
 }
 
 function assertMutableTargetUser(targetUser: UserAccount, actor: UserAccount) {
-  if (actor.role !== 'admin') {
-    throw new Error('Only Administrators can manage user accounts.');
+  if (!isAdminOrSuper(actor.role)) {
+    throw new Error('Only Super Users and Administrators can manage user accounts.');
   }
   if (targetUser.uid === actor.uid) {
-    throw new Error('You cannot disable, archive, or delete your own active admin account.');
+    throw new Error('You cannot disable, archive, or delete your own active account.');
   }
-  if (
-    targetUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
-  ) {
-    throw new Error('The primary bootstrapped administrator account is protected.');
+  if (isPrimarySuperUserAccount(targetUser)) {
+    throw new Error('The primary Super User account is protected.');
+  }
+  if (isAdminOrSuper(targetUser.role) && !isSuperUser(actor.role)) {
+    throw new Error(
+      'Only a Super User can disable, archive, or delete Administrator accounts.',
+    );
   }
 }
 
@@ -2056,6 +2683,9 @@ export async function deleteUserAccount(
   targetUser: UserAccount,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isSuperUser(actor.role)) {
+    throw new Error('Only a Super User can permanently delete user accounts.');
+  }
   assertMutableTargetUser(targetUser, actor);
 
   const batch = writeBatch(db);
@@ -2162,65 +2792,347 @@ export async function purgeLegacySeededData(): Promise<number> {
   }
 }
 
-export interface ResetLedgerResult {
-  deletedAgents: number;
-  deletedConfirmations: number;
-  deletedDocuments: number;
-  deletedLogs: number;
-  deletedAgentUsers: number;
+function generateSecureInviteId(): string {
+  const bytes = new Uint8Array(12);
+  window.crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `inv_${hex}`;
 }
 
-export async function resetAllLedgerData(
+export async function createSignupInvite(
+  input: {
+    role: UserRole;
+    teamLeaderName?: string;
+    geographicArea?: string;
+    label?: string;
+    maxUses: number;
+  },
   actor: UserAccount,
-): Promise<ResetLedgerResult> {
-  if (actor.role !== 'admin') {
-    throw new Error('Only Administrators can clear the ledger database.');
+): Promise<SignupInvite> {
+  if (!isAdminOrSuper(actor.role) && actor.role !== 'team_leader') {
+    throw new Error('Only staff users can generate signup links.');
+  }
+  if (
+    (input.role === 'super_user' || input.role === 'admin') &&
+    !isSuperUser(actor.role)
+  ) {
+    throw new Error(
+      'Only a Super User can create Super User or Admin signup links.',
+    );
+  }
+  if (actor.role === 'team_leader' && input.role !== 'agent') {
+    throw new Error('Team Leaders can only create Agent onboarding links.');
+  }
+
+  const cleanTeamLeader =
+    input.role === 'team_leader' || input.role === 'agent'
+      ? sanitizeStr(
+          actor.role === 'team_leader'
+            ? actor.teamLeaderName || ''
+            : input.teamLeaderName || '',
+          120,
+        )
+      : '';
+
+  if (input.role === 'team_leader' && !cleanTeamLeader) {
+    throw new Error(
+      'Please select the Team Leader scope for a Team Leader signup link.',
+    );
+  }
+
+  const cleanArea =
+    input.role === 'agent'
+      ? sanitizeStr(input.geographicArea || '', FIELD_LIMITS.geographicArea)
+      : '';
+  const cleanLabel = sanitizeStr(input.label || '', 120);
+  const safeMaxUses =
+    Number.isFinite(input.maxUses) && input.maxUses >= 0
+      ? Math.min(10000, Math.floor(input.maxUses))
+      : 1;
+
+  const inviteId = generateSecureInviteId();
+  const payload = {
+    inviteId,
+    role: input.role,
+    teamLeaderName: cleanTeamLeader,
+    geographicArea: cleanArea,
+    label: cleanLabel,
+    active: true,
+    maxUses: safeMaxUses,
+    usedCount: 0,
+    createdByUid: actor.uid,
+    createdByName: sanitizeStr(actor.displayName || 'Staff', 120),
+    createdByRole: actor.role,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'signup_invites', inviteId), payload);
+    return payload as unknown as SignupInvite;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `signup_invites/${inviteId}`,
+    );
+  }
+}
+
+export async function fetchSignupInvite(
+  inviteId: string,
+): Promise<SignupInvite | null> {
+  const cleanId = inviteId.trim();
+  if (!cleanId || !VALID_DOC_ID_REGEX.test(cleanId)) {
+    return null;
+  }
+  try {
+    const snap = await getDoc(doc(db, 'signup_invites', cleanId));
+    if (!snap.exists()) return null;
+    return snap.data() as SignupInvite;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.GET,
+      `signup_invites/${cleanId}`,
+    );
+  }
+}
+
+export async function updateSignupInviteActive(
+  invite: SignupInvite,
+  active: boolean,
+  actor: UserAccount,
+): Promise<void> {
+  if (
+    !isSuperUser(actor.role) &&
+    !(
+      actor.role === 'admin' &&
+      (invite.role === 'team_leader' || invite.role === 'agent')
+    ) &&
+    !(invite.createdByUid === actor.uid && invite.role === 'agent')
+  ) {
+    throw new Error('You are not authorized to update this signup link.');
   }
 
   try {
-    const [
-      agentsSnap,
-      confsSnap,
-      docsSnap,
-      logsSnap,
-      agentUsersSnap,
-      bankRegistrySnap,
-    ] = await Promise.all([
-      getDocs(collection(db, 'agents')),
-      getDocs(collection(db, 'monthly_confirmations')),
-      getDocs(collection(db, 'agent_documents')),
-      getDocs(collection(db, 'audit_logs')),
-      getDocs(query(collection(db, 'users'), where('role', '==', 'agent'))),
-      getDocs(collection(db, 'bank_registry')),
-    ]);
-
-    const refs = [
-      ...agentsSnap.docs.map((d) => d.ref),
-      ...confsSnap.docs.map((d) => d.ref),
-      ...docsSnap.docs.map((d) => d.ref),
-      ...logsSnap.docs.map((d) => d.ref),
-      ...agentUsersSnap.docs.map((d) => d.ref),
-      ...bankRegistrySnap.docs.map((d) => d.ref),
-    ];
-
-    const BATCH_LIMIT = 450;
-    for (let i = 0; i < refs.length; i += BATCH_LIMIT) {
-      const chunk = refs.slice(i, i + BATCH_LIMIT);
-      const batch = writeBatch(db);
-      for (const ref of chunk) {
-        batch.delete(ref);
-      }
-      await batch.commit();
-    }
-
-    return {
-      deletedAgents: agentsSnap.size,
-      deletedConfirmations: confsSnap.size,
-      deletedDocuments: docsSnap.size,
-      deletedLogs: logsSnap.size,
-      deletedAgentUsers: agentUsersSnap.size,
-    };
+    await updateDoc(doc(db, 'signup_invites', invite.inviteId), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, 'agents/reset_demo');
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `signup_invites/${invite.inviteId}`,
+    );
+  }
+}
+
+export async function registerWithSignupInvite(params: {
+  invite: SignupInvite;
+  displayName: string;
+  email: string;
+  password?: string;
+  method: 'password' | 'google';
+}): Promise<UserAccount> {
+  const freshSnap = await getDoc(
+    doc(db, 'signup_invites', params.invite.inviteId),
+  );
+  if (!freshSnap.exists()) {
+    throw new Error('This signup invitation link is no longer valid.');
+  }
+  const freshInvite = freshSnap.data() as SignupInvite;
+  if (
+    !freshInvite.active ||
+    (freshInvite.maxUses > 0 && freshInvite.usedCount >= freshInvite.maxUses)
+  ) {
+    throw new Error(
+      'This signup invitation link has expired or reached its usage limit.',
+    );
+  }
+
+  let fbUser: User;
+  let createdNewAuthUser = false;
+
+  if (params.method === 'google') {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+    fbUser = cred.user;
+  } else {
+    const cleanEmail = sanitizeNoSpaces(
+      params.email.toLowerCase(),
+      FIELD_LIMITS.email,
+    );
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new Error('Please enter a valid email address.');
+    }
+    if (!params.password || params.password.length < 6) {
+      throw new Error('Password must be at least 6 characters.');
+    }
+    const cred = await createUserWithEmailAndPassword(
+      auth,
+      cleanEmail,
+      params.password,
+    );
+    fbUser = cred.user;
+    createdNewAuthUser = true;
+  }
+
+  const resolvedEmail = sanitizeStr(
+    (fbUser.email || params.email || '').toLowerCase(),
+    FIELD_LIMITS.email,
+  );
+  const resolvedName = sanitizeStr(
+    params.displayName.trim() ||
+      fbUser.displayName ||
+      (freshInvite.role === 'team_leader' ? freshInvite.teamLeaderName : '') ||
+      (resolvedEmail === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()
+        ? BOOTSTRAPPED_SUPER_USER_NAME
+        : resolvedEmail.split('@')[0] || 'Cerebus User'),
+    120,
+  );
+
+  if (resolvedName && fbUser.displayName !== resolvedName) {
+    await updateProfile(fbUser, { displayName: resolvedName }).catch(() => {});
+  }
+  await fbUser.getIdToken(true);
+
+  const userRef = doc(db, 'users', fbUser.uid);
+  const userSnap = await getDoc(userRef);
+  const existingUser = userSnap.exists()
+    ? (userSnap.data() as UserAccount)
+    : null;
+
+  if (
+    existingUser &&
+    (existingUser.accountStatus === 'disabled' ||
+      existingUser.accountStatus === 'archived')
+  ) {
+    throw new Error(
+      'This user account has been disabled or archived by an administrator.',
+    );
+  }
+
+  if (
+    existingUser &&
+    isPrimarySuperUserAccount(existingUser) &&
+    freshInvite.role !== 'super_user'
+  ) {
+    throw new Error(
+      `${BOOTSTRAPPED_SUPER_USER_NAME} is protected as Super User and cannot be downgraded via an invite link.`,
+    );
+  }
+
+  const assignedTeamLeader =
+    freshInvite.role === 'team_leader' ? freshInvite.teamLeaderName : '';
+
+  const batch = writeBatch(db);
+  let accountResult: UserAccount;
+
+  if (existingUser) {
+    const userPatch: Record<string, unknown> = {
+      displayName: resolvedName,
+      role: freshInvite.role,
+      teamLeaderName: assignedTeamLeader,
+      inviteId: freshInvite.inviteId,
+      hasSignedIn: true,
+      lastSignInAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (!existingUser.firstSignInAt) {
+      userPatch.firstSignInAt = serverTimestamp();
+    }
+    batch.update(userRef, userPatch);
+    accountResult = {
+      ...existingUser,
+      displayName: resolvedName,
+      role: freshInvite.role,
+      teamLeaderName: assignedTeamLeader,
+      inviteId: freshInvite.inviteId,
+      hasSignedIn: true,
+    };
+  } else {
+    const newUserDoc = {
+      uid: fbUser.uid,
+      email: resolvedEmail,
+      displayName: resolvedName,
+      role: freshInvite.role,
+      teamLeaderName: assignedTeamLeader,
+      linkedAgentId: '',
+      inviteId: freshInvite.inviteId,
+      accountStatus: 'active' as UserAccountStatus,
+      hasSignedIn: true,
+      firstSignInAt: serverTimestamp(),
+      lastSignInAt: serverTimestamp(),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    batch.set(userRef, newUserDoc);
+    accountResult = newUserDoc as unknown as UserAccount;
+  }
+
+  const nextUsedCount = freshInvite.usedCount + 1;
+  const nextActive =
+    freshInvite.maxUses > 0 && nextUsedCount >= freshInvite.maxUses
+      ? false
+      : true;
+
+  batch.update(doc(db, 'signup_invites', freshInvite.inviteId), {
+    usedCount: nextUsedCount,
+    lastUsedByUid: fbUser.uid,
+    lastUsedAt: serverTimestamp(),
+    active: nextActive,
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeId('log');
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: serverTimestamp(),
+    actorUid: fbUser.uid,
+    actorName: resolvedName,
+    actorEmail: resolvedEmail,
+    actorRole: freshInvite.role,
+    agentId: 'system_access',
+    ownerUid: fbUser.uid,
+    emailAddress: resolvedEmail,
+    agentCode: 'ACCESS',
+    agentName: resolvedName,
+    cerebusTeamLeader: sanitizeStr(
+      assignedTeamLeader || 'Operations',
+      FIELD_LIMITS.cerebusTeamLeader,
+    ),
+    actionType: 'invite_claimed' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `${resolvedName} (${resolvedEmail}) registered via signup link with role ${freshInvite.role}${assignedTeamLeader ? ` (${assignedTeamLeader})` : ''}.`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: 'Assigned role via signup link',
+        previousValue: existingUser ? existingUser.role : '(new account)',
+        newValue: `${freshInvite.role}${assignedTeamLeader ? ` · ${assignedTeamLeader}` : ''}`,
+      },
+    ],
+  });
+
+  try {
+    await batch.commit();
+    return accountResult;
+  } catch (error) {
+    if (createdNewAuthUser) {
+      await fbUser.delete().catch(() => {});
+    }
+    throw handleFirestoreError(
+      error,
+      OperationType.WRITE,
+      `users/${fbUser.uid}`,
+    );
   }
 }

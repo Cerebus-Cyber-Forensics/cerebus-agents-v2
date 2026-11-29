@@ -8,6 +8,7 @@ import {
   Search,
   Shield,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
@@ -16,7 +17,10 @@ import {
   updateUserRole,
 } from '../services/ledgerService';
 import {
-  BOOTSTRAPPED_ADMIN_EMAIL,
+  isAdminOrSuper,
+  isPrimarySuperUserAccount,
+  isSuperUser,
+  OFFICIAL_TEAM_LEADERS,
   UserAccount,
   UserAccountStatus,
   UserRole,
@@ -28,13 +32,15 @@ interface TeamAccessViewProps {
   users: UserAccount[];
   actor: UserAccount;
   teamLeaderOptions: string[];
-  agentCount?: number;
-  logCount?: number;
-  onResetDatabase?: () => void;
   onToast: (message: string) => void;
 }
 
-type UserViewFilter = 'signed_in' | 'active_all' | 'disabled' | 'archived';
+type UserViewFilter =
+  | 'signed_in'
+  | 'never_signed_in'
+  | 'active_all'
+  | 'disabled'
+  | 'archived';
 
 function getInitials(name: string, email: string): string {
   const source = (name || email || 'U').trim();
@@ -49,19 +55,20 @@ function getEffectiveStatus(user: UserAccount): UserAccountStatus {
   return user.accountStatus || 'active';
 }
 
+function hasEverSignedIn(user: UserAccount): boolean {
+  return Boolean(user.hasSignedIn || user.firstSignInAt || user.lastSignInAt);
+}
+
 export function TeamAccessView({
   users,
   actor,
   teamLeaderOptions,
-  agentCount = 0,
-  logCount = 0,
-  onResetDatabase,
   onToast,
 }: TeamAccessViewProps) {
   const [roleDrafts, setRoleDrafts] = useState<
     Record<string, { role: UserRole; teamLeaderName: string }>
   >({});
-  const [viewFilter, setViewFilter] = useState<UserViewFilter>('signed_in');
+  const [viewFilter, setViewFilter] = useState<UserViewFilter>('active_all');
   const [searchTerm, setSearchTerm] = useState('');
   const [savingUid, setSavingUid] = useState<string | null>(null);
   const [statusBusyUid, setStatusBusyUid] = useState<string | null>(null);
@@ -69,8 +76,30 @@ export function TeamAccessView({
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [error, setError] = useState('');
 
+  const actorIsSuper = isSuperUser(actor.role);
+
+  const allTeamLeaderChoices = useMemo(
+    () =>
+      Array.from(
+        new Set([...OFFICIAL_TEAM_LEADERS, ...teamLeaderOptions]),
+      ).sort(),
+    [teamLeaderOptions],
+  );
+
+  // Map normalized team leader scope name -> the user currently assigned to it
+  const assignedTeamLeaderMap = useMemo(() => {
+    const map = new Map<string, UserAccount>();
+    for (const u of users) {
+      if (u.role === 'team_leader' && u.teamLeaderName?.trim()) {
+        map.set(u.teamLeaderName.trim().toLowerCase(), u);
+      }
+    }
+    return map;
+  }, [users]);
+
   const counts = useMemo(() => {
     let signedIn = 0;
+    let neverSignedIn = 0;
     let activeAll = 0;
     let disabled = 0;
     let archived = 0;
@@ -81,20 +110,27 @@ export function TeamAccessView({
         archived += 1;
       } else {
         activeAll += 1;
-        if (u.lastSignInAt) signedIn += 1;
+        if (hasEverSignedIn(u)) {
+          signedIn += 1;
+        } else {
+          neverSignedIn += 1;
+        }
         if (status === 'disabled') disabled += 1;
       }
     }
 
-    return { signedIn, activeAll, disabled, archived };
+    return { signedIn, neverSignedIn, activeAll, disabled, archived };
   }, [users]);
 
   const visibleUsers = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const base = users.filter((u) => {
       const status = getEffectiveStatus(u);
+      const signedInFlag = hasEverSignedIn(u);
       if (viewFilter === 'signed_in') {
-        if (status === 'archived' || !u.lastSignInAt) return false;
+        if (status === 'archived' || !signedInFlag) return false;
+      } else if (viewFilter === 'never_signed_in') {
+        if (status === 'archived' || signedInFlag) return false;
       } else if (viewFilter === 'active_all') {
         if (status === 'archived') return false;
       } else if (viewFilter === 'disabled') {
@@ -110,6 +146,7 @@ export function TeamAccessView({
         u.role.replace('_', ' '),
         u.teamLeaderName || '',
         status,
+        signedInFlag ? 'signed in' : 'never signed in',
       ]
         .join(' ')
         .toLowerCase();
@@ -129,16 +166,51 @@ export function TeamAccessView({
       role: target.role,
       teamLeaderName: target.teamLeaderName || '',
     };
-    if (draft.role === 'team_leader' && !draft.teamLeaderName.trim()) {
-      setError(
-        `Please enter the Cerebus Team Leader name for ${target.email}.`,
-      );
+
+    if (!actorIsSuper && (isAdminOrSuper(target.role) || isAdminOrSuper(draft.role))) {
+      setError('Only a Super User can assign or modify Admin and Super User roles.');
       return;
     }
+
+    const nextTeamLeader =
+      draft.role === 'team_leader' ? draft.teamLeaderName.trim() : '';
+
+    if (draft.role === 'team_leader') {
+      if (!nextTeamLeader) {
+        setError(
+          `Please select the Cerebus Team Leader scope for ${target.email}.`,
+        );
+        return;
+      }
+      const existingOwner = assignedTeamLeaderMap.get(
+        nextTeamLeader.toLowerCase(),
+      );
+      if (existingOwner && existingOwner.uid !== target.uid) {
+        setError(
+          `"${nextTeamLeader}" is already assigned to ${existingOwner.displayName}. A team leader cannot belong to another team leader.`,
+        );
+        return;
+      }
+      const matchedOfficial = OFFICIAL_TEAM_LEADERS.find(
+        (tl) => tl.toLowerCase() === (target.displayName || '').trim().toLowerCase(),
+      );
+      if (
+        matchedOfficial &&
+        nextTeamLeader.toLowerCase() !== matchedOfficial.toLowerCase()
+      ) {
+        setError(
+          `A team leader cannot belong to another team leader (${matchedOfficial} cannot be assigned under ${nextTeamLeader}).`,
+        );
+        return;
+      }
+    }
+
     setSavingUid(target.uid);
     try {
-      await updateUserRole(target, draft.role, draft.teamLeaderName, actor);
-      onToast(`Updated role for ${target.email} to ${draft.role}.`);
+      await updateUserRole(target, draft.role, nextTeamLeader, actor);
+      onToast(
+        `Updated role for ${target.email} to ${getUserRoleTheme(draft.role).label}.`,
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to update user access.',
@@ -207,10 +279,12 @@ export function TeamAccessView({
               <Shield className="w-4 h-4 text-slate-700 shrink-0" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Platform Users, Sign-In Activity & Role Assignments
+                  Platform Users, First Sign-In Tracking & Role Assignments
                 </h3>
                 <p className="text-xs text-slate-500">
-                  View signed-in users, manage roles, or disable, archive, and delete user accounts.
+                  {actorIsSuper
+                    ? 'Super User control: manage Super User, Admin, Team Leader, and Agent roles, first sign-in flags, and account lifecycle.'
+                    : 'Administrator control: manage Team Leader and Agent roles, view first sign-in flags, and disable or archive non-admin accounts.'}
                 </p>
               </div>
             </div>
@@ -218,8 +292,9 @@ export function TeamAccessView({
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto self-start lg:self-auto">
               {(
                 [
-                  ['signed_in', `Signed In (${counts.signedIn})`],
                   ['active_all', `All Users (${counts.activeAll})`],
+                  ['signed_in', `Signed In (${counts.signedIn})`],
+                  ['never_signed_in', `Never Signed In (${counts.neverSignedIn})`],
                   ['disabled', `Disabled (${counts.disabled})`],
                   ['archived', `Archived (${counts.archived})`],
                 ] as const
@@ -259,8 +334,10 @@ export function TeamAccessView({
             </p>
             <p className="text-xs text-slate-500">
               {viewFilter === 'signed_in'
-                ? 'Users appear here once they sign in to the portal at least once.'
-                : 'Switch filter tabs or clear your search query to view other accounts.'}
+                ? 'Users appear here once they complete their first sign-in to the portal.'
+                : viewFilter === 'never_signed_in'
+                  ? 'All active user accounts have signed in at least once.'
+                  : 'Switch filter tabs or clear your search query to view other accounts.'}
             </p>
           </div>
         ) : (
@@ -270,14 +347,16 @@ export function TeamAccessView({
                 <tr>
                   <th className="px-4 py-3 text-left font-medium">User</th>
                   <th className="px-4 py-3 text-left font-medium">Status</th>
+                  <th className="px-4 py-3 text-left font-medium">
+                    First Sign-In Flag
+                  </th>
                   <th className="px-4 py-3 text-left font-medium">Role</th>
                   <th className="px-4 py-3 text-left font-medium">
-                    Assigned Team Leader Scope
+                    Team Leader Scope
                   </th>
                   <th className="px-4 py-3 text-left font-medium">
                     Last Sign-In
                   </th>
-                  <th className="px-4 py-3 text-left font-medium">Joined</th>
                   <th className="px-4 py-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
@@ -288,15 +367,36 @@ export function TeamAccessView({
                     teamLeaderName: u.teamLeaderName || '',
                   };
                   const status = getEffectiveStatus(u);
+                  const signedInOnce = hasEverSignedIn(u);
+                  const firstSignInTs = u.firstSignInAt || u.lastSignInAt;
+                  const isBootstrappedSuper = isPrimarySuperUserAccount(u);
+                  const isLockedSuper =
+                    isBootstrappedSuper && u.role === 'super_user';
                   const isProtected =
                     u.uid === actor.uid ||
-                    u.email.toLowerCase() ===
-                      BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+                    isBootstrappedSuper ||
+                    (!actorIsSuper && isAdminOrSuper(u.role));
+                  const canEditRole =
+                    !isLockedSuper &&
+                    (actorIsSuper || !isAdminOrSuper(u.role));
                   const isBusy =
                     savingUid === u.uid ||
                     statusBusyUid === u.uid ||
                     deletingUid === u.uid;
                   const roleTheme = getUserRoleTheme(u.role);
+                  const matchedOfficialSelf = OFFICIAL_TEAM_LEADERS.find(
+                    (tl) =>
+                      tl.toLowerCase() ===
+                      (u.displayName || '').trim().toLowerCase(),
+                  );
+
+                  const scopedOptions = Array.from(
+                    new Set([
+                      ...allTeamLeaderChoices,
+                      ...(draft.teamLeaderName ? [draft.teamLeaderName] : []),
+                    ]),
+                  ).sort();
+
                   return (
                     <tr
                       key={u.uid}
@@ -330,6 +430,7 @@ export function TeamAccessView({
                           </div>
                         </div>
                       </td>
+
                       <td className="px-4 py-3 whitespace-nowrap">
                         {status === 'active' ? (
                           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -348,49 +449,119 @@ export function TeamAccessView({
                           </span>
                         )}
                       </td>
+
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {signedInOnce ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              <UserCheck className="w-3 h-3" />
+                              Signed In
+                            </span>
+                            {firstSignInTs ? (
+                              <p className="text-[11px] font-mono tabular-nums text-slate-500">
+                                1st: {formatTimestamp(firstSignInTs)}
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                            <Clock className="w-3 h-3" />
+                            Never Signed In
+                          </span>
+                        )}
+                      </td>
+
                       <td className="px-4 py-3">
                         <select
                           value={draft.role}
-                          disabled={isBusy}
-                          onChange={(e) =>
+                          disabled={!canEditRole || isBusy}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as UserRole;
                             setRoleDrafts((prev) => ({
                               ...prev,
                               [u.uid]: {
-                                ...draft,
-                                role: e.target.value as UserRole,
+                                role: nextRole,
+                                teamLeaderName:
+                                  nextRole === 'team_leader'
+                                    ? draft.teamLeaderName ||
+                                      matchedOfficialSelf ||
+                                      ''
+                                    : '',
                               },
-                            }))
-                          }
-                          className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            }));
+                          }}
+                          className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600"
                         >
-                          <option value="admin">Admin</option>
+                          {(actorIsSuper || draft.role === 'super_user') && (
+                            <option
+                              value="super_user"
+                              disabled={!actorIsSuper}
+                            >
+                              Super User
+                            </option>
+                          )}
+                          {(actorIsSuper || draft.role === 'admin') && (
+                            <option value="admin" disabled={!actorIsSuper}>
+                              Admin
+                            </option>
+                          )}
                           <option value="team_leader">Team Leader</option>
                           <option value="agent">Agent</option>
                         </select>
                       </td>
+
                       <td className="px-4 py-3">
-                        <input
-                          type="text"
-                          list="team-leaders-list"
-                          disabled={draft.role !== 'team_leader' || isBusy}
-                          value={draft.teamLeaderName}
-                          onChange={(e) =>
-                            setRoleDrafts((prev) => ({
-                              ...prev,
-                              [u.uid]: {
-                                ...draft,
-                                teamLeaderName: e.target.value,
-                              },
-                            }))
-                          }
-                          placeholder={
-                            draft.role === 'team_leader'
-                              ? 'Exact Team Leader name'
-                              : 'N/A'
-                          }
-                          className="w-full max-w-[200px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        />
+                        {draft.role === 'team_leader' ? (
+                          <select
+                            disabled={!canEditRole || isBusy}
+                            value={draft.teamLeaderName}
+                            onChange={(e) =>
+                              setRoleDrafts((prev) => ({
+                                ...prev,
+                                [u.uid]: {
+                                  ...draft,
+                                  teamLeaderName: e.target.value,
+                                },
+                              }))
+                            }
+                            className="w-full max-w-[220px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            <option value="" disabled>
+                              Select Team Leader Scope
+                            </option>
+                            {scopedOptions.map((tlName) => {
+                              const claimedBy = assignedTeamLeaderMap.get(
+                                tlName.toLowerCase(),
+                              );
+                              const claimedByOther =
+                                Boolean(claimedBy) && claimedBy!.uid !== u.uid;
+                              const conflictsOfficialSelf =
+                                Boolean(matchedOfficialSelf) &&
+                                tlName.toLowerCase() !==
+                                  matchedOfficialSelf!.toLowerCase();
+                              const optionDisabled =
+                                claimedByOther || conflictsOfficialSelf;
+                              return (
+                                <option
+                                  key={tlName}
+                                  value={tlName}
+                                  disabled={optionDisabled}
+                                >
+                                  {tlName}
+                                  {claimedByOther
+                                    ? ` (Assigned: ${claimedBy!.displayName})`
+                                    : conflictsOfficialSelf
+                                      ? ' (Different Team Lead)'
+                                      : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        ) : (
+                          <span className="text-xs text-slate-400">N/A</span>
+                        )}
                       </td>
+
                       <td className="px-4 py-3 text-xs font-mono tabular-nums whitespace-nowrap">
                         {u.lastSignInAt ? (
                           <span className="inline-flex items-center gap-1.5 text-slate-800">
@@ -402,27 +573,29 @@ export function TeamAccessView({
                         ) : (
                           <span className="inline-flex items-center gap-1 text-slate-400">
                             <Clock className="w-3 h-3" />
-                            Never signed in
+                            Awaiting first login
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                        {formatTimestamp(u.createdAt)}
-                      </td>
+
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleSaveUser(u)}
-                            className="px-2.5 py-1.5 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            {savingUid === u.uid ? 'Saving...' : 'Save Role'}
-                          </button>
+                          {canEditRole && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleSaveUser(u)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              {savingUid === u.uid ? 'Saving...' : 'Save Role'}
+                            </button>
+                          )}
 
                           {isProtected ? (
                             <span className="px-2 py-1 text-[11px] text-slate-400">
-                              Protected
+                              {!actorIsSuper && isAdminOrSuper(u.role)
+                                ? 'Super User Only'
+                                : 'Protected'}
                             </span>
                           ) : (
                             <>
@@ -473,16 +646,18 @@ export function TeamAccessView({
                                 </button>
                               )}
 
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => setDeleteTarget(u)}
-                                title="Delete user account"
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>Delete</span>
-                              </button>
+                              {actorIsSuper && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setDeleteTarget(u)}
+                                  title="Delete user account (Super User)"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete</span>
+                                </button>
+                              )}
                             </>
                           )}
                         </div>
@@ -494,36 +669,9 @@ export function TeamAccessView({
             </table>
           </div>
         )}
-
-        <datalist id="team-leaders-list">
-          {teamLeaderOptions.map((name) => (
-            <option key={name} value={name} />
-          ))}
-        </datalist>
       </div>
 
-      {onResetDatabase && (
-        <div className="bg-white border border-red-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Reset Demo Database
-            </h3>
-            <p className="text-xs text-slate-600">
-              Permanently remove all {agentCount} agent record{agentCount === 1 ? '' : 's'}, banking confirmations, uploaded documents, and {logCount} audit log{logCount === 1 ? '' : 's'} to start from a clean database. Admin and Team Leader accounts are kept.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onResetDatabase}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>Clear All Agents & Logs</span>
-          </button>
-        </div>
-      )}
-
-      {deleteTarget && (
+      {deleteTarget && actorIsSuper && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">

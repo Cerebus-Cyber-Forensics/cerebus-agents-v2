@@ -19,6 +19,7 @@ import {
   ActionKind,
   AgentRecord,
   FIELD_LIMITS,
+  isAdminOrSuper,
   MonthlyConfirmation,
   ProcessedUploadFile,
   UserAccount,
@@ -113,7 +114,7 @@ export function MonthlyConfirmModal({
         actorRole: actor.role,
         teamLeaderName: actor.teamLeaderName,
         includeCollectionScan:
-          actor.role === 'admin' || actor.role === 'team_leader',
+          isAdminOrSuper(actor.role) || actor.role === 'team_leader',
       })
         .then((res) => {
           if (!active) return;
@@ -222,7 +223,7 @@ export function MonthlyConfirmModal({
             actorRole: actor.role,
             teamLeaderName: actor.teamLeaderName,
             includeCollectionScan:
-              actor.role === 'admin' || actor.role === 'team_leader',
+              isAdminOrSuper(actor.role) || actor.role === 'team_leader',
           },
         );
         setDuplicateBankResult(dup);

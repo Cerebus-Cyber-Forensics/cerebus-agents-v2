@@ -35,7 +35,10 @@ import {
 } from '../utils/cycleUtils';
 import { AgentFormModal } from './AgentFormModal';
 import { ExpandedPhotoTarget } from './PhotoLightboxModal';
-import { VerificationStatusLabel } from './StatusLabel';
+import {
+  DocumentConfirmationFlag,
+  VerificationStatusLabel,
+} from './StatusLabel';
 
 interface AgentSelfServiceViewProps {
   agent: AgentRecord | null;
@@ -156,9 +159,11 @@ export function AgentSelfServiceView({
   const activeConf =
     agentConfirmations.find((c) => c.cycleMonth === activeCycle) || null;
   const isVerified = activeConf?.verificationStatus === 'verified';
+  const isAdminVerified = activeConf?.verificationStatus === 'admin_verified';
   const isConfirmed =
     activeConf?.verificationStatus === 'confirmed' ||
-    activeConf?.verificationStatus === 'late_flagged';
+    activeConf?.verificationStatus === 'late_flagged' ||
+    isAdminVerified;
   const isRejected = activeConf?.verificationStatus === 'rejected';
   const confirmedAtLabel = activeConf
     ? formatTimestamp(activeConf.updatedAt || activeConf.submittedAt)
@@ -201,20 +206,24 @@ export function AgentSelfServiceView({
             <h2 className="text-base font-semibold text-slate-900">
               {isVerified
                 ? 'Your banking details are confirmed and verified.'
-                : isConfirmed
-                  ? 'Banking Details Confirmed'
-                  : isRejected
-                    ? 'Banking Confirmation Needs Correction'
-                    : 'Confirm Your Banking Details'}
+                : isAdminVerified
+                  ? 'Banking Verified by Admin · Awaiting Super User'
+                  : isConfirmed
+                    ? 'Banking Details Confirmed'
+                    : isRejected
+                      ? 'Banking Confirmation Needs Correction'
+                      : 'Confirm Your Banking Details'}
             </h2>
             <p className="text-xs text-slate-600">
               {isVerified
-                ? `Verified${activeConf?.verifiedByName ? ` by ${activeConf.verifiedByName}` : ''}. No further action is required unless your bank account changes.`
-                : isConfirmed
-                  ? `Confirmed ${confirmedAtLabel !== '—' ? `on ${confirmedAtLabel}` : 'on record'} (${activeConf?.actionKind === 'updated_banking' ? 'updated bank details submitted' : 'existing bank details attested'}) · Queued for Admin verification.`
-                  : isRejected
-                    ? 'Please review the reviewer note below and resubmit your banking details.'
-                    : 'Please confirm that your registered banking details are accurate or submit updated bank details.'}
+                ? `Confirmed${activeConf?.superConfirmedByName ? ` by Super User ${activeConf.superConfirmedByName}` : activeConf?.verifiedByName ? ` by ${activeConf.verifiedByName}` : ''}. No further action is required unless your bank account changes.`
+                : isAdminVerified
+                  ? `Verified by Admin${activeConf?.adminConfirmedByName ? ` (${activeConf.adminConfirmedByName})` : ''} · Awaiting Super User final confirmation.`
+                  : isConfirmed
+                    ? `Confirmed ${confirmedAtLabel !== '—' ? `on ${confirmedAtLabel}` : 'on record'} (${activeConf?.actionKind === 'updated_banking' ? 'updated bank details submitted' : 'existing bank details attested'}) · Queued for Admin verification.`
+                    : isRejected
+                      ? 'Please review the reviewer note below and resubmit your banking details.'
+                      : 'Please confirm that your registered banking details are accurate or submit updated bank details.'}
             </p>
             {activeConf?.reviewerNotes && (
               <p className="text-xs font-medium text-red-700 pt-0.5">
@@ -496,9 +505,25 @@ export function AgentSelfServiceView({
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900 border-b border-slate-200 pb-3">
-              Your Compliance Documents
-            </h3>
+            <div className="border-b border-slate-200 pb-3 space-y-1.5">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Your Compliance Documents
+              </h3>
+              <div className="flex flex-wrap items-center gap-3">
+                <DocumentConfirmationFlag
+                  confirmed={Boolean(agent.docsAdminConfirmed)}
+                  roleLabel="Admin"
+                  variant="admin"
+                  compact
+                />
+                <DocumentConfirmationFlag
+                  confirmed={Boolean(agent.docsSuperConfirmed)}
+                  roleLabel="Super User"
+                  variant="super"
+                  compact
+                />
+              </div>
+            </div>
             <div className="space-y-2.5 text-sm">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-700 truncate">

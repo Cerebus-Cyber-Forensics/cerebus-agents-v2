@@ -25,7 +25,7 @@
         "role": {
           "type": "string",
           "description": "Access tier assigned to the user.",
-          "enum": ["admin", "team_leader", "agent"],
+          "enum": ["super_user", "admin", "team_leader", "agent"],
           "maxLength": 32
         },
         "teamLeaderName": {
@@ -38,6 +38,11 @@
           "description": "Document ID of the linked agent dossier if applicable.",
           "maxLength": 128
         },
+        "inviteId": {
+          "type": "string",
+          "description": "Signup invitation ID claimed when the user registered via a role-linked signup link.",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -47,6 +52,15 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp when user account was last updated."
+        },
+        "hasSignedIn": {
+          "type": "boolean",
+          "description": "Flag indicating whether the user has ever signed in to the system."
+        },
+        "firstSignInAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of the user's first authenticated sign-in."
         },
         "lastSignInAt": {
           "type": "string",
@@ -277,6 +291,49 @@
           "description": "Overall agent operational status.",
           "enum": ["active", "inactive", "pending_review"],
           "maxLength": 32
+        },
+        "docsAdminConfirmed": {
+          "type": "boolean",
+          "description": "Flag indicating whether an Admin has verified and confirmed the agent's compliance documents."
+        },
+        "docsAdminConfirmedByUid": {
+          "type": "string",
+          "description": "UID of the Admin who verified and confirmed the agent documents.",
+          "maxLength": 128
+        },
+        "docsAdminConfirmedByName": {
+          "type": "string",
+          "description": "Display name of the Admin who verified and confirmed the agent documents.",
+          "maxLength": 120
+        },
+        "docsAdminConfirmedAt": {
+          "type": "string",
+          "description": "ISO timestamp string when Admin verified and confirmed the agent documents.",
+          "maxLength": 40
+        },
+        "docsSuperConfirmed": {
+          "type": "boolean",
+          "description": "Flag indicating whether a Super User has given final confirmation after Admin verification."
+        },
+        "docsSuperConfirmedByUid": {
+          "type": "string",
+          "description": "UID of the Super User who confirmed the agent documents.",
+          "maxLength": 128
+        },
+        "docsSuperConfirmedByName": {
+          "type": "string",
+          "description": "Display name of the Super User who confirmed the agent documents.",
+          "maxLength": 120
+        },
+        "docsSuperConfirmedAt": {
+          "type": "string",
+          "description": "ISO timestamp string when Super User confirmed the agent documents.",
+          "maxLength": 40
+        },
+        "docsVerificationNotes": {
+          "type": "string",
+          "description": "Notes recorded during Admin or Super User document review.",
+          "maxLength": 500
         }
       },
       "required": [
@@ -415,7 +472,7 @@
         "verificationStatus": {
           "type": "string",
           "description": "Review state in the monthly payout verification workflow.",
-          "enum": ["pending", "confirmed", "late_flagged", "verified", "rejected"],
+          "enum": ["pending", "confirmed", "late_flagged", "admin_verified", "verified", "rejected"],
           "maxLength": 32
         },
         "submittedByUid": {
@@ -457,6 +514,44 @@
           "type": "string",
           "description": "Notes recorded during payment verification or rejection.",
           "maxLength": 500
+        },
+        "adminConfirmed": {
+          "type": "boolean",
+          "description": "Flag indicating whether an Admin verified and confirmed the bank proof and details."
+        },
+        "adminConfirmedByUid": {
+          "type": "string",
+          "description": "UID of the Admin who verified the monthly confirmation.",
+          "maxLength": 128
+        },
+        "adminConfirmedByName": {
+          "type": "string",
+          "description": "Name of the Admin who verified the monthly confirmation.",
+          "maxLength": 120
+        },
+        "adminConfirmedAt": {
+          "type": "string",
+          "description": "ISO timestamp string of Admin verification.",
+          "maxLength": 40
+        },
+        "superConfirmed": {
+          "type": "boolean",
+          "description": "Flag indicating whether a Super User confirmed the monthly record after Admin verification."
+        },
+        "superConfirmedByUid": {
+          "type": "string",
+          "description": "UID of the Super User who confirmed the monthly record.",
+          "maxLength": 128
+        },
+        "superConfirmedByName": {
+          "type": "string",
+          "description": "Name of the Super User who confirmed the monthly record.",
+          "maxLength": 120
+        },
+        "superConfirmedAt": {
+          "type": "string",
+          "description": "ISO timestamp string of Super User confirmation.",
+          "maxLength": 40
         },
         "location": {
           "type": "object",
@@ -633,7 +728,7 @@
         "actorRole": {
           "type": "string",
           "description": "Role of the actor at the time of change.",
-          "enum": ["admin", "team_leader", "agent"],
+          "enum": ["super_user", "admin", "team_leader", "agent"],
           "maxLength": 32
         },
         "agentId": {
@@ -676,10 +771,15 @@
             "banking_updated",
             "monthly_confirmed",
             "document_uploaded",
+            "documents_admin_verified",
+            "documents_super_confirmed",
+            "documents_verification_reset",
+            "payment_admin_verified",
             "payment_verified",
             "payment_rejected",
             "role_updated",
-            "user_status_updated"
+            "user_status_updated",
+            "invite_claimed"
           ],
           "maxLength": 40
         },
@@ -755,12 +855,109 @@
         }
       },
       "required": ["bankKey", "agentId", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "SignupInvite": {
+      "title": "SignupInvite",
+      "description": "Role-linked signup invitation token binding a shareable signup URL to an authoritative role (super_user, admin, team_leader, or agent).",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "description": "Cryptographically random invite identifier embedded in the signup link.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Authoritative role assigned upon signup through this link.",
+          "enum": ["super_user", "admin", "team_leader", "agent"],
+          "maxLength": 32
+        },
+        "teamLeaderName": {
+          "type": "string",
+          "description": "Assigned team leader scope when role is team_leader, or optional pre-fill for agent.",
+          "maxLength": 120
+        },
+        "geographicArea": {
+          "type": "string",
+          "description": "Optional pre-filled geographic area for agent signup.",
+          "maxLength": 120
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional label or recipient note for this invite link.",
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this invite link is currently active and usable."
+        },
+        "maxUses": {
+          "type": "number",
+          "description": "Maximum allowed signups (0 means unlimited)."
+        },
+        "usedCount": {
+          "type": "number",
+          "description": "Number of times this invite link has been claimed."
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID of the staff user who created the invite link.",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "description": "Display name of the staff user who created the invite link.",
+          "maxLength": 120
+        },
+        "createdByRole": {
+          "type": "string",
+          "description": "Role of the creator at invite creation time.",
+          "enum": ["super_user", "admin", "team_leader", "agent"],
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was last updated."
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was last claimed."
+        },
+        "lastUsedByUid": {
+          "type": "string",
+          "description": "UID of the user who last claimed this invite.",
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "inviteId",
+        "role",
+        "teamLeaderName",
+        "geographicArea",
+        "label",
+        "active",
+        "maxUses",
+        "usedCount",
+        "createdByUid",
+        "createdByName",
+        "createdByRole",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/UserAccount" },
-      "description": "Authenticated users and their assigned roles (admin, team_leader, agent)."
+      "description": "Authenticated users and their assigned roles (super_user, admin, team_leader, agent)."
     },
     "/agents/{agentId}": {
       "schema": { "$ref": "#/entities/AgentRecord" },
@@ -781,6 +978,10 @@
     "/bank_registry/{bankKey}": {
       "schema": { "$ref": "#/entities/BankRegistry" },
       "description": "Hashed bank account uniqueness registry for duplicate prevention."
+    },
+    "/signup_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/SignupInvite" },
+      "description": "Role-linked signup invitations created by Super Users, Admins, or Team Leaders."
     }
   }
 }

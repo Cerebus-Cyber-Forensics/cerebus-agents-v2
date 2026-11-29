@@ -13,6 +13,17 @@ export interface RoleShadeTheme {
 }
 
 const ROLE_SHADE_THEMES: Record<UserRole, RoleShadeTheme> = {
+  super_user: {
+    label: 'Super User',
+    cardBg: 'bg-purple-50/90',
+    cardBorder: 'border-purple-200',
+    avatarBg: 'bg-purple-700 text-white',
+    nameText: 'text-purple-950',
+    emailText: 'text-purple-700',
+    roleText: 'text-purple-800',
+    dotBg: 'bg-purple-700',
+    rowAccent: 'bg-purple-50/70 text-purple-800 border-purple-200',
+  },
   admin: {
     label: 'Admin',
     cardBg: 'bg-indigo-50/90',

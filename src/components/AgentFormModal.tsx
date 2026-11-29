@@ -27,6 +27,7 @@ import {
   GEOGRAPHIC_AREAS,
   ID_DOCUMENT_TYPES,
   IdDocumentType,
+  isAdminOrSuper,
   OFFICIAL_TEAM_LEADERS,
   ProcessedProfilePhoto,
   ProcessedUploadFile,
@@ -53,6 +54,7 @@ interface AgentFormModalProps {
   actor?: UserAccount | null;
   selfSignup?: boolean;
   publicSignup?: boolean;
+  inviteId?: string;
   initialTeamLeader?: string;
   initialGeographicArea?: string;
   allAgents?: AgentRecord[];
@@ -98,6 +100,7 @@ export function AgentFormModal({
   actor,
   selfSignup = false,
   publicSignup = false,
+  inviteId,
   initialTeamLeader = '',
   initialGeographicArea = '',
   allAgents = [],
@@ -106,7 +109,7 @@ export function AgentFormModal({
   onSubmitted,
 }: AgentFormModalProps) {
   const isEdit = mode === 'edit' && Boolean(initialAgent);
-  const canEditAdminFields = !isEdit || actor?.role === 'admin';
+  const canEditAdminFields = !isEdit || isAdminOrSuper(actor?.role);
   const isInlineSignup = (selfSignup || publicSignup) && !onClose;
 
   const [emailAddress, setEmailAddress] = useState(
@@ -416,7 +419,7 @@ export function AgentFormModal({
             photoFile,
           },
           effectiveActor,
-          { selfSignup, publicSignup },
+          { selfSignup, publicSignup, inviteId },
         );
         const upperCode = cerebusAgentCode.trim().toUpperCase();
         onSuccess(
@@ -476,6 +479,25 @@ export function AgentFormModal({
 
     if (!cerebusTeamLeader.trim()) {
       setError('Please select a Cerebus team leader.');
+      return;
+    }
+
+    const enteredFullName = getAgentFullName({
+      firstName,
+      middleNames,
+      surname,
+    })
+      .trim()
+      .toLowerCase();
+    const matchingOfficialTl = OFFICIAL_TEAM_LEADERS.find(
+      (tl) => tl.toLowerCase() === enteredFullName,
+    );
+    if (
+      matchingOfficialTl &&
+      cerebusTeamLeader.trim().toLowerCase() !==
+        matchingOfficialTl.toLowerCase()
+    ) {
+      setError('A team leader cannot belong to another team leader.');
       return;
     }
 
