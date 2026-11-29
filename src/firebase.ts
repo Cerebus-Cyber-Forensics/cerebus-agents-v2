@@ -1,10 +1,28 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { FirebaseApp, initializeApp } from 'firebase/app';
+import { Auth, getAuth } from 'firebase/auth';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export function createFirestoreClient(targetApp: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(
+      targetApp,
+      { experimentalForceLongPolling: true },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(targetApp, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = createFirestoreClient(app);
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -37,17 +55,19 @@ export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
+  activeAuth: Auth | null = auth,
 ): never {
+  const currentUser = activeAuth?.currentUser ?? auth.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],

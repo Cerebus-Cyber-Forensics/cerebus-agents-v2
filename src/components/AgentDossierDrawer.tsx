@@ -10,11 +10,13 @@ import {
   Loader2,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
 import {
   confirmAgentDocumentsBySuperUser,
+  removeSingleAgent,
   resetAgentDocumentsVerification,
   verifyAgentDocumentsByAdmin,
 } from '../services/ledgerService';
@@ -53,6 +55,7 @@ interface AgentDossierDrawerProps {
   ) => void;
   onPreviewDoc: (docId: string, title: string) => void;
   onExpandPhoto: (photo: ExpandedPhotoTarget) => void;
+  onAgentDeleted?: () => void;
   onToast?: (message: string) => void;
 }
 
@@ -69,6 +72,7 @@ export function AgentDossierDrawer({
   onConfirmBanking,
   onPreviewDoc,
   onExpandPhoto,
+  onAgentDeleted,
   onToast,
 }: AgentDossierDrawerProps) {
   const [tab, setTab] = useState<DossierTab>('profile');
@@ -76,10 +80,15 @@ export function AgentDossierDrawer({
   const [docNotes, setDocNotes] = useState(agent.docsVerificationNotes || '');
   const [docBusy, setDocBusy] = useState(false);
   const [docError, setDocError] = useState('');
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
+  const [removingAgent, setRemovingAgent] = useState(false);
+  const [removeError, setRemoveError] = useState('');
 
   useEffect(() => {
     setDocNotes(agent.docsVerificationNotes || '');
     setDocError('');
+    setConfirmRemoveOpen(false);
+    setRemoveError('');
   }, [agent.agentId, agent.docsVerificationNotes]);
 
   const fullName = getAgentFullName(agent);
@@ -112,7 +121,9 @@ export function AgentDossierDrawer({
     try {
       await verifyAgentDocumentsByAdmin(agent, docNotes, actor);
       onToast?.(
-        `Admin verified and confirmed compliance documents for ${agent.cerebusAgentCode}.`,
+        actorIsSuper
+          ? `Verified and confirmed Admin compliance documents on behalf of Admin for ${agent.cerebusAgentCode}.`
+          : `Admin verified and confirmed compliance documents for ${agent.cerebusAgentCode}.`,
       );
     } catch (err) {
       setDocError(
@@ -166,6 +177,24 @@ export function AgentDossierDrawer({
       );
     } finally {
       setDocBusy(false);
+    }
+  };
+
+  const handleRemoveAgent = async () => {
+    if (!actorIsSuper || removingAgent) return;
+    setRemoveError('');
+    setRemovingAgent(true);
+    try {
+      await removeSingleAgent(agent, actor);
+      onToast?.(`Removed agent ${agent.cerebusAgentCode} (${fullName}).`);
+      onAgentDeleted?.();
+      onClose();
+    } catch (err) {
+      setRemoveError(
+        err instanceof Error ? err.message : 'Unable to remove agent.',
+      );
+    } finally {
+      setRemovingAgent(false);
     }
   };
 
@@ -304,6 +333,19 @@ export function AgentDossierDrawer({
           </div>
 
           <div className="flex items-center gap-2">
+            {actorIsSuper && (
+              <button
+                type="button"
+                onClick={() => {
+                  setRemoveError('');
+                  setConfirmRemoveOpen((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onEditPersonal(agent)}
@@ -323,6 +365,45 @@ export function AgentDossierDrawer({
             </button>
           </div>
         </div>
+
+        {confirmRemoveOpen && actorIsSuper && (
+          <div className="px-6 py-3 bg-red-50 border-b border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-red-900">
+              <p className="font-semibold">
+                Permanently remove {agent.cerebusAgentCode} ({fullName})?
+              </p>
+              <p className="text-red-700">
+                Deletes this agent record, banking confirmations, documents, and portal login profile.
+              </p>
+              {removeError && (
+                <p className="text-red-800 font-medium mt-1">{removeError}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={removingAgent}
+                onClick={() => setConfirmRemoveOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={removingAgent}
+                onClick={() => void handleRemoveAgent()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-red-700 hover:bg-red-800 disabled:opacity-60 rounded-lg cursor-pointer"
+              >
+                {removingAgent ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{removingAgent ? 'Removing...' : 'Confirm Remove'}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {tab === 'profile' && (
@@ -557,7 +638,7 @@ export function AgentDossierDrawer({
                       Document Verification &amp; Confirmation
                     </h3>
                     <p className="text-xs text-slate-500">
-                      An Admin must verify and confirm agent documents before a Super User can confirm them.
+                      An Admin (or a Super User acting on behalf of Admin) must verify and confirm agent documents before final Super User confirmation.
                     </p>
                   </div>
                 </div>
@@ -604,8 +685,8 @@ export function AgentDossierDrawer({
                       {docsSuperConfirmed
                         ? `Confirmed by ${agent.docsSuperConfirmedByName || 'Super User'}${agent.docsSuperConfirmedAt ? ` · ${agent.docsSuperConfirmedAt.replace('T', ' ').replace('Z', '')}` : ''}`
                         : docsAdminConfirmed
-                          ? 'Admin verified · Ready for Super User confirmation'
-                          : 'Locked until Admin verifies and confirms first'}
+                          ? 'Admin Docs verified · Ready for Super User confirmation'
+                          : 'Confirm Admin Docs first (by Admin or Super User)'}
                     </p>
                   </div>
                 </div>
@@ -634,28 +715,30 @@ export function AgentDossierDrawer({
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      {actorIsAdminOnly && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          {!docsAdminConfirmed ? (
-                            <button
-                              type="button"
-                              disabled={docBusy || !hasAnyUploadedDoc}
-                              onClick={handleAdminVerifyDocs}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
-                            >
-                              {docBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              )}
-                              <span>Verify &amp; Confirm Documents (Admin)</span>
-                            </button>
+                      {!docsAdminConfirmed ? (
+                        <button
+                          type="button"
+                          disabled={docBusy || !hasAnyUploadedDoc}
+                          onClick={handleAdminVerifyDocs}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
+                        >
+                          {docBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <span className="text-xs font-medium text-indigo-700">
-                              Admin verified · Waiting for Super User confirmation
-                            </span>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
                           )}
-                        </div>
+                          <span>
+                            {actorIsSuper
+                              ? 'Verify & Confirm Admin Docs (On Behalf of Admin)'
+                              : 'Verify & Confirm Documents (Admin)'}
+                          </span>
+                        </button>
+                      ) : (
+                        actorIsAdminOnly && (
+                          <span className="text-xs font-medium text-indigo-700">
+                            Admin verified · Waiting for Super User confirmation
+                          </span>
+                        )
                       )}
 
                       {actorIsSuper && (
@@ -667,7 +750,7 @@ export function AgentDossierDrawer({
                               onClick={handleSuperConfirmDocs}
                               title={
                                 !docsAdminConfirmed
-                                  ? 'Admin must verify and confirm agent documents first'
+                                  ? 'Confirm Admin Docs above on behalf of Admin (or wait for an Admin) first'
                                   : 'Confirm agent documents as Super User'
                               }
                               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-45 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer"
@@ -683,11 +766,6 @@ export function AgentDossierDrawer({
                             <span className="text-xs font-semibold text-emerald-700 inline-flex items-center gap-1.5">
                               <ShieldCheck className="w-4 h-4" />
                               <span>Documents Confirmed by Admin &amp; Super User</span>
-                            </span>
-                          )}
-                          {!docsAdminConfirmed && (
-                            <span className="text-[11px] text-amber-700 font-medium">
-                              Admin must verify &amp; confirm before Super User can confirm.
                             </span>
                           )}
                         </div>

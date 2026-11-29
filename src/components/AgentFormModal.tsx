@@ -465,6 +465,11 @@ export function AgentFormModal({
     setError('');
     setAttemptedSubmit(true);
 
+    if (!emailAddress.trim() || emailAddress.trim().length < 3 || !emailAddress.includes('@')) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
     if (!cerebusAgentCode.trim()) {
       setError('Please select a Cerebus agent code.');
       return;
@@ -477,9 +482,49 @@ export function AgentFormModal({
       return;
     }
 
+    if (!geographicArea.trim()) {
+      setError('Please select a Location / Area.');
+      return;
+    }
+
     if (!cerebusTeamLeader.trim()) {
       setError('Please select a Cerebus team leader.');
       return;
+    }
+
+    if (!firstName.trim() || !surname.trim()) {
+      setError('Please enter both your first name and surname.');
+      return;
+    }
+
+    if (!nationality.trim()) {
+      setError('Please enter your nationality.');
+      return;
+    }
+
+    if (idPassportNumber.trim().length < 3) {
+      setError('ID/Passport number must be at least 3 characters.');
+      return;
+    }
+
+    if (cellphoneNumber.replace(/\s+/g, '').length < 5) {
+      setError('Cellphone number must be at least 5 characters.');
+      return;
+    }
+
+    if (!isEdit) {
+      if (bankNameAndCode.trim().length < 2) {
+        setError('Bank name and code must be at least 2 characters.');
+        return;
+      }
+      if (accountHolderName.trim().length < 2) {
+        setError('Account holder name must be at least 2 characters.');
+        return;
+      }
+      if (accountNumber.trim().length < 4) {
+        setError('Account number must be at least 4 characters.');
+        return;
+      }
     }
 
     const enteredFullName = getAgentFullName({
@@ -555,7 +600,12 @@ export function AgentFormModal({
       }
     }
 
-    setShowFinalConfirm(true);
+    const requiresTermsAcceptance = !isEdit && (selfSignup || publicSignup);
+    if (requiresTermsAcceptance) {
+      setShowFinalConfirm(true);
+    } else {
+      void executeSubmission();
+    }
   };
 
   const photoPreviewSrc =
@@ -937,6 +987,7 @@ export function AgentFormModal({
               <input
                 type="text"
                 required
+                minLength={2}
                 maxLength={FIELD_LIMITS.bankNameAndCode}
                 value={bankNameAndCode}
                 onChange={(e) => setBankNameAndCode(e.target.value)}
@@ -951,6 +1002,7 @@ export function AgentFormModal({
               <input
                 type="text"
                 required
+                minLength={2}
                 maxLength={FIELD_LIMITS.accountHolderName}
                 value={accountHolderName}
                 onChange={(e) => setAccountHolderName(e.target.value)}
@@ -1164,14 +1216,12 @@ export function AgentFormModal({
     </form>
   );
 
-  const finalConfirmDialog = (
+  const requiresTermsAcceptance = !isEdit && (selfSignup || publicSignup);
+
+  const finalConfirmDialog = requiresTermsAcceptance ? (
     <FinalConfirmationModal
       open={showFinalConfirm}
-      title={
-        isEdit
-          ? 'Final Confirmation · Update Agent Profile'
-          : 'Final Confirmation & Terms of Conditions'
-      }
+      title="Final Confirmation & Terms of Conditions"
       subtitle="Review the selected agent code, selected team lead, and banking details before accepting the Terms & Conditions."
       agentCode={cerebusAgentCode.trim().toUpperCase()}
       agentName={
@@ -1187,13 +1237,7 @@ export function AgentFormModal({
         accountNumber,
       }}
       submitting={submitting}
-      submitLabel={
-        isEdit
-          ? 'Accept Terms & Save Changes'
-          : selfSignup || publicSignup
-            ? 'Accept Terms & Submit Registration'
-            : 'Accept Terms & Create Agent'
-      }
+      submitLabel="Accept Terms & Submit Registration"
       onCancel={() => {
         if (!submitting) setShowFinalConfirm(false);
       }}
@@ -1201,7 +1245,7 @@ export function AgentFormModal({
         void executeSubmission();
       }}
     />
-  );
+  ) : null;
 
   if (isInlineSignup) {
     return (

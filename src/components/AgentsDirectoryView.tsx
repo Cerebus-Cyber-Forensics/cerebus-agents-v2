@@ -1,19 +1,24 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Eye,
   EyeOff,
   Link2,
-  Plus,
+  Loader2,
   Search,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
+import { removeAllAgents } from '../services/ledgerService';
 import {
   AgentRecord,
   GEOGRAPHIC_AREAS,
+  isSuperUser,
   MonthlyConfirmation,
   OFFICIAL_TEAM_LEADERS,
+  UserAccount,
   VerificationStatus,
 } from '../types';
 import {
@@ -33,7 +38,7 @@ interface AgentsDirectoryViewProps {
   agents: AgentRecord[];
   confirmations: MonthlyConfirmation[];
   activeCycle: string;
-  onAddAgent: () => void;
+  actor: UserAccount;
   onOpenSignupLink?: () => void;
   onViewAgent: (agent: AgentRecord) => void;
   onExpandPhoto: (photo: ExpandedPhotoTarget) => void;
@@ -49,7 +54,7 @@ export function AgentsDirectoryView({
   agents,
   confirmations,
   activeCycle,
-  onAddAgent,
+  actor,
   onOpenSignupLink,
   onViewAgent,
   onExpandPhoto,
@@ -66,6 +71,12 @@ export function AgentsDirectoryView({
     'all' | 'needs_admin' | 'admin_confirmed' | 'super_confirmed'
   >('all');
   const [revealAccounts, setRevealAccounts] = useState(false);
+  const [removeAllOpen, setRemoveAllOpen] = useState(false);
+  const [confirmPhrase, setConfirmPhrase] = useState('');
+  const [removingAll, setRemovingAll] = useState(false);
+  const [removeAllError, setRemoveAllError] = useState('');
+
+  const actorIsSuper = isSuperUser(actor.role);
 
   const cycleConfMap = useMemo(() => {
     const map = new Map<string, MonthlyConfirmation>();
@@ -282,6 +293,30 @@ export function AgentsDirectoryView({
     );
   };
 
+  const handleConfirmRemoveAll = async () => {
+    if (!actorIsSuper || removingAll) return;
+    if (confirmPhrase.trim().toUpperCase() !== 'REMOVE ALL') {
+      setRemoveAllError('Type REMOVE ALL to confirm deleting all agent records.');
+      return;
+    }
+    setRemoveAllError('');
+    setRemovingAll(true);
+    try {
+      const res = await removeAllAgents(actor);
+      setRemoveAllOpen(false);
+      setConfirmPhrase('');
+      onToast?.(
+        `Removed ${res.removedAgents} agent(s), ${res.removedConfirmations} banking record(s), and ${res.removedDocs} document(s).`,
+      );
+    } catch (err) {
+      setRemoveAllError(
+        err instanceof Error ? err.message : 'Unable to remove all agents.',
+      );
+    } finally {
+      setRemovingAll(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Action Bar */}
@@ -327,6 +362,21 @@ export function AgentsDirectoryView({
             <Download className="w-3.5 h-3.5" />
             <span>Export to CSV ({filteredAgents.length})</span>
           </button>
+
+          {actorIsSuper && agents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmPhrase('');
+                setRemoveAllError('');
+                setRemoveAllOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Remove All Agents</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -457,7 +507,7 @@ export function AgentsDirectoryView({
               No agents match your current filters
             </p>
             <p className="text-xs text-slate-500">
-              Add a new Cerebus agent, share the onboarding signup link, or clear your search filters.
+              Share an onboarding signup link or clear your search filters.
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               {hasActiveFilters && (
@@ -470,19 +520,11 @@ export function AgentsDirectoryView({
                   Clear Filters
                 </button>
               )}
-              <button
-                type="button"
-                onClick={onAddAgent}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Agent
-              </button>
               {onOpenSignupLink && (
                 <button
                   type="button"
                   onClick={onOpenSignupLink}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer"
                 >
                   <Link2 className="w-3.5 h-3.5" />
                   Share Signup Link
@@ -675,6 +717,87 @@ export function AgentsDirectoryView({
           </div>
         )}
       </div>
+
+      {removeAllOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-red-700">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <h3 className="text-base font-semibold text-slate-900">
+                  Remove All Agents
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={removingAll}
+                onClick={() => setRemoveAllOpen(false)}
+                aria-label="Close modal"
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This will permanently remove all{' '}
+                <span className="font-semibold text-slate-900">
+                  {agents.length}
+                </span>{' '}
+                agent record{agents.length === 1 ? '' : 's'}, their banking
+                confirmations, uploaded documents, bank registry entries, agent
+                audit logs, and agent user profiles. Super User, Admin, and Team
+                Leader accounts are kept.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Type <span className="font-mono font-semibold">REMOVE ALL</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  value={confirmPhrase}
+                  onChange={(e) => setConfirmPhrase(e.target.value)}
+                  placeholder="REMOVE ALL"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-red-600 font-mono"
+                />
+              </div>
+              {removeAllError && (
+                <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+                  {removeAllError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={removingAll}
+                  onClick={() => setRemoveAllOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    removingAll ||
+                    confirmPhrase.trim().toUpperCase() !== 'REMOVE ALL'
+                  }
+                  onClick={() => void handleConfirmRemoveAll()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-red-700 hover:bg-red-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                >
+                  {removingAll ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {removingAll ? 'Removing...' : 'Permanently Remove All'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

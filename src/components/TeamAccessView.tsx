@@ -20,7 +20,6 @@ import {
   isAdminOrSuper,
   isPrimarySuperUserAccount,
   isSuperUser,
-  OFFICIAL_TEAM_LEADERS,
   UserAccount,
   UserAccountStatus,
   UserRole,
@@ -62,7 +61,6 @@ function hasEverSignedIn(user: UserAccount): boolean {
 export function TeamAccessView({
   users,
   actor,
-  teamLeaderOptions,
   onToast,
 }: TeamAccessViewProps) {
   const [roleDrafts, setRoleDrafts] = useState<
@@ -77,25 +75,6 @@ export function TeamAccessView({
   const [error, setError] = useState('');
 
   const actorIsSuper = isSuperUser(actor.role);
-
-  const allTeamLeaderChoices = useMemo(
-    () =>
-      Array.from(
-        new Set([...OFFICIAL_TEAM_LEADERS, ...teamLeaderOptions]),
-      ).sort(),
-    [teamLeaderOptions],
-  );
-
-  // Map normalized team leader scope name -> the user currently assigned to it
-  const assignedTeamLeaderMap = useMemo(() => {
-    const map = new Map<string, UserAccount>();
-    for (const u of users) {
-      if (u.role === 'team_leader' && u.teamLeaderName?.trim()) {
-        map.set(u.teamLeaderName.trim().toLowerCase(), u);
-      }
-    }
-    return map;
-  }, [users]);
 
   const counts = useMemo(() => {
     let signedIn = 0;
@@ -172,42 +151,9 @@ export function TeamAccessView({
       return;
     }
 
-    const nextTeamLeader =
-      draft.role === 'team_leader' ? draft.teamLeaderName.trim() : '';
-
-    if (draft.role === 'team_leader') {
-      if (!nextTeamLeader) {
-        setError(
-          `Please select the Cerebus Team Leader scope for ${target.email}.`,
-        );
-        return;
-      }
-      const existingOwner = assignedTeamLeaderMap.get(
-        nextTeamLeader.toLowerCase(),
-      );
-      if (existingOwner && existingOwner.uid !== target.uid) {
-        setError(
-          `"${nextTeamLeader}" is already assigned to ${existingOwner.displayName}. A team leader cannot belong to another team leader.`,
-        );
-        return;
-      }
-      const matchedOfficial = OFFICIAL_TEAM_LEADERS.find(
-        (tl) => tl.toLowerCase() === (target.displayName || '').trim().toLowerCase(),
-      );
-      if (
-        matchedOfficial &&
-        nextTeamLeader.toLowerCase() !== matchedOfficial.toLowerCase()
-      ) {
-        setError(
-          `A team leader cannot belong to another team leader (${matchedOfficial} cannot be assigned under ${nextTeamLeader}).`,
-        );
-        return;
-      }
-    }
-
     setSavingUid(target.uid);
     try {
-      await updateUserRole(target, draft.role, nextTeamLeader, actor);
+      await updateUserRole(target, draft.role, '', actor);
       onToast(
         `Updated role for ${target.email} to ${getUserRoleTheme(draft.role).label}.`,
       );
@@ -352,9 +298,6 @@ export function TeamAccessView({
                   </th>
                   <th className="px-4 py-3 text-left font-medium">Role</th>
                   <th className="px-4 py-3 text-left font-medium">
-                    Team Leader Scope
-                  </th>
-                  <th className="px-4 py-3 text-left font-medium">
                     Last Sign-In
                   </th>
                   <th className="px-4 py-3 text-right font-medium">Actions</th>
@@ -384,18 +327,6 @@ export function TeamAccessView({
                     statusBusyUid === u.uid ||
                     deletingUid === u.uid;
                   const roleTheme = getUserRoleTheme(u.role);
-                  const matchedOfficialSelf = OFFICIAL_TEAM_LEADERS.find(
-                    (tl) =>
-                      tl.toLowerCase() ===
-                      (u.displayName || '').trim().toLowerCase(),
-                  );
-
-                  const scopedOptions = Array.from(
-                    new Set([
-                      ...allTeamLeaderChoices,
-                      ...(draft.teamLeaderName ? [draft.teamLeaderName] : []),
-                    ]),
-                  ).sort();
 
                   return (
                     <tr
@@ -481,12 +412,7 @@ export function TeamAccessView({
                               ...prev,
                               [u.uid]: {
                                 role: nextRole,
-                                teamLeaderName:
-                                  nextRole === 'team_leader'
-                                    ? draft.teamLeaderName ||
-                                      matchedOfficialSelf ||
-                                      ''
-                                    : '',
+                                teamLeaderName: '',
                               },
                             }));
                           }}
@@ -508,58 +434,6 @@ export function TeamAccessView({
                           <option value="team_leader">Team Leader</option>
                           <option value="agent">Agent</option>
                         </select>
-                      </td>
-
-                      <td className="px-4 py-3">
-                        {draft.role === 'team_leader' ? (
-                          <select
-                            disabled={!canEditRole || isBusy}
-                            value={draft.teamLeaderName}
-                            onChange={(e) =>
-                              setRoleDrafts((prev) => ({
-                                ...prev,
-                                [u.uid]: {
-                                  ...draft,
-                                  teamLeaderName: e.target.value,
-                                },
-                              }))
-                            }
-                            className="w-full max-w-[220px] px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          >
-                            <option value="" disabled>
-                              Select Team Leader Scope
-                            </option>
-                            {scopedOptions.map((tlName) => {
-                              const claimedBy = assignedTeamLeaderMap.get(
-                                tlName.toLowerCase(),
-                              );
-                              const claimedByOther =
-                                Boolean(claimedBy) && claimedBy!.uid !== u.uid;
-                              const conflictsOfficialSelf =
-                                Boolean(matchedOfficialSelf) &&
-                                tlName.toLowerCase() !==
-                                  matchedOfficialSelf!.toLowerCase();
-                              const optionDisabled =
-                                claimedByOther || conflictsOfficialSelf;
-                              return (
-                                <option
-                                  key={tlName}
-                                  value={tlName}
-                                  disabled={optionDisabled}
-                                >
-                                  {tlName}
-                                  {claimedByOther
-                                    ? ` (Assigned: ${claimedBy!.displayName})`
-                                    : conflictsOfficialSelf
-                                      ? ' (Different Team Lead)'
-                                      : ''}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        ) : (
-                          <span className="text-xs text-slate-400">N/A</span>
-                        )}
                       </td>
 
                       <td className="px-4 py-3 text-xs font-mono tabular-nums whitespace-nowrap">

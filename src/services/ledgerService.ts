@@ -2,8 +2,9 @@ import { deleteApp, FirebaseApp, initializeApp } from 'firebase/app';
 import {
   Auth,
   createUserWithEmailAndPassword,
-  getAuth,
   GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -12,10 +13,11 @@ import {
 import {
   collection,
   doc,
+  DocumentReference,
+  enableNetwork,
   Firestore,
   getDoc,
   getDocs,
-  getFirestore,
   limit,
   query,
   serverTimestamp,
@@ -27,7 +29,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  createFirestoreClient,
+  db,
+  handleFirestoreError,
+  OperationType,
+} from '../firebase';
 import {
   AccountType,
   ActionKind,
@@ -264,38 +272,11 @@ export async function checkDuplicateBankDetails(
 
   if (options?.includeCollectionScan && auth.currentUser) {
     try {
-      if (isAdminOrSuper(options.actorRole)) {
-        const agentsSnap = await getDocs(collection(db, 'agents'));
-        for (const docSnap of agentsSnap.docs) {
-          const existingAgent = docSnap.data() as AgentRecord;
-          if (
-            options.excludeAgentId &&
-            existingAgent.agentId === options.excludeAgentId
-          ) {
-            continue;
-          }
-          if (normalizeAccountNumber(existingAgent.accountNumber) === normalized) {
-            return {
-              isDuplicate: true,
-              normalizedAccountNumber: normalized,
-              bankKey,
-              matchedAgentId: existingAgent.agentId,
-              matchedAgentCode: existingAgent.cerebusAgentCode,
-              matchedBankName: existingAgent.bankNameAndCode,
-              reason: `Duplicate bank details detected: this account number is already registered in the added banks (${existingAgent.cerebusAgentCode} · ${existingAgent.bankNameAndCode}).`,
-            };
-          }
-        }
-      } else if (
-        options.actorRole === 'team_leader' &&
-        options.teamLeaderName
+      if (
+        isAdminOrSuper(options.actorRole) ||
+        options.actorRole === 'team_leader'
       ) {
-        const agentsSnap = await getDocs(
-          query(
-            collection(db, 'agents'),
-            where('cerebusTeamLeader', '==', options.teamLeaderName),
-          ),
-        );
+        const agentsSnap = await getDocs(collection(db, 'agents'));
         for (const docSnap of agentsSnap.docs) {
           const existingAgent = docSnap.data() as AgentRecord;
           if (
@@ -357,7 +338,34 @@ export async function ensureUserProfile(
 
   let account: UserAccount;
   try {
-    const snap = await getDoc(userRef);
+    let snap;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        snap = await getDoc(userRef);
+        break;
+      } catch (readErr) {
+        const msg =
+          readErr instanceof Error ? readErr.message.toLowerCase() : '';
+        const code =
+          typeof readErr === 'object' && readErr !== null && 'code' in readErr
+            ? String((readErr as { code: unknown }).code)
+            : '';
+        const isTransientOffline =
+          code === 'unavailable' ||
+          msg.includes('client is offline') ||
+          msg.includes('failed to get document');
+        if (!isTransientOffline || attempt === 2) {
+          throw readErr;
+        }
+        await enableNetwork(db).catch(() => {});
+        await new Promise((resolve) =>
+          setTimeout(resolve, attempt === 0 ? 500 : 1200),
+        );
+      }
+    }
+    if (!snap) {
+      throw new Error('Failed to load user profile.');
+    }
     if (snap.exists()) {
       account = snap.data() as UserAccount;
       if (
@@ -557,20 +565,31 @@ function buildAgentLoginUsername(agentCode: string, suffix?: string): string {
 }
 
 interface ProvisionedAgentSession {
-  secondaryApp: FirebaseApp;
+  secondaryApp: FirebaseApp | null;
   secondaryAuth: Auth;
   secondaryDb: Firestore;
   user: User;
+  isPrimarySession: boolean;
   credentials: GeneratedAgentCredentials;
 }
 
 async function provisionAgentAuthAccount(
   agentCode: string,
   fullName: string,
+  preferPrimaryAuth = false,
 ): Promise<ProvisionedAgentSession> {
-  const appName = `provision_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  const secondaryApp = initializeApp(firebaseConfig, appName);
-  const secondaryAuth = getAuth(secondaryApp);
+  const usePrimarySession = preferPrimaryAuth && !auth.currentUser;
+  const secondaryApp = usePrimarySession
+    ? null
+    : initializeApp(
+        firebaseConfig,
+        `provision_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      );
+  const targetAuth = usePrimarySession
+    ? auth
+    : initializeAuth(secondaryApp!, {
+        persistence: inMemoryPersistence,
+      });
   let secondaryDb: Firestore | null = null;
 
   const tempPassword = generateTempPassword(12);
@@ -588,7 +607,7 @@ async function provisionAgentAuthAccount(
       authEmail = `${loginUsername}@${AGENT_LOGIN_DOMAIN}`;
       try {
         const cred = await createUserWithEmailAndPassword(
-          secondaryAuth,
+          targetAuth,
           authEmail,
           tempPassword,
         );
@@ -619,18 +638,22 @@ async function provisionAgentAuthAccount(
       displayName: sanitizeStr(fullName, 120),
     }).catch(() => {});
 
-    await secondaryAuth.authStateReady();
+    await targetAuth.authStateReady();
     await createdUser.getIdToken(true);
-    secondaryDb = getFirestore(
-      secondaryApp,
-      firebaseConfig.firestoreDatabaseId,
-    );
+
+    if (usePrimarySession) {
+      secondaryDb = db;
+    } else {
+      secondaryDb = createFirestoreClient(secondaryApp!);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
 
     return {
       secondaryApp,
-      secondaryAuth,
+      secondaryAuth: targetAuth,
       secondaryDb,
       user: createdUser,
+      isPrimarySession: usePrimarySession,
       credentials: {
         loginUsername,
         authEmail,
@@ -638,11 +661,13 @@ async function provisionAgentAuthAccount(
       },
     };
   } catch (err) {
-    await signOut(secondaryAuth).catch(() => {});
-    if (secondaryDb) {
-      await terminate(secondaryDb).catch(() => {});
+    await signOut(targetAuth).catch(() => {});
+    if (secondaryApp) {
+      if (secondaryDb) {
+        await terminate(secondaryDb).catch(() => {});
+      }
+      await deleteApp(secondaryApp).catch(() => {});
     }
-    await deleteApp(secondaryApp).catch(() => {});
     throw err;
   }
 }
@@ -690,7 +715,11 @@ export async function createAgentWithDocsAndLog(
 
   const shouldProvisionLogin = !options?.selfSignup;
   const provisioned = shouldProvisionLogin
-    ? await provisionAgentAuthAccount(input.cerebusAgentCode, fullName)
+    ? await provisionAgentAuthAccount(
+        input.cerebusAgentCode,
+        fullName,
+        Boolean(options?.publicSignup),
+      )
     : null;
 
   const ownerUid = provisioned ? provisioned.user.uid : actor.uid;
@@ -1013,8 +1042,10 @@ export async function createAgentWithDocsAndLog(
     if (!invSnap.exists()) {
       await provisioned.user.delete().catch(() => {});
       await signOut(provisioned.secondaryAuth).catch(() => {});
-      await terminate(provisioned.secondaryDb).catch(() => {});
-      await deleteApp(provisioned.secondaryApp).catch(() => {});
+      if (provisioned.secondaryApp) {
+        await terminate(provisioned.secondaryDb).catch(() => {});
+        await deleteApp(provisioned.secondaryApp).catch(() => {});
+      }
       throw new Error('This signup invitation link does not exist.');
     }
     const inv = invSnap.data() as SignupInvite;
@@ -1025,8 +1056,10 @@ export async function createAgentWithDocsAndLog(
     ) {
       await provisioned.user.delete().catch(() => {});
       await signOut(provisioned.secondaryAuth).catch(() => {});
-      await terminate(provisioned.secondaryDb).catch(() => {});
-      await deleteApp(provisioned.secondaryApp).catch(() => {});
+      if (provisioned.secondaryApp) {
+        await terminate(provisioned.secondaryDb).catch(() => {});
+        await deleteApp(provisioned.secondaryApp).catch(() => {});
+      }
       throw new Error(
         'This signup invitation link is no longer active or has reached its usage limit.',
       );
@@ -1036,11 +1069,10 @@ export async function createAgentWithDocsAndLog(
 
   let currentWritePath = `agents/${agentId}`;
   try {
-    // Commit 1: Core agent record + user profile (keeps Firestore rule lookups minimal)
-    const coreBatch = writeBatch(targetDb);
-    coreBatch.set(doc(targetDb, 'agents', agentId), agentPayload);
+    // Commit 1: User profile + invite claim (when publicSignup) + core agent record
     if (options?.publicSignup && provisioned) {
-      coreBatch.set(doc(targetDb, 'users', provisioned.user.uid), {
+      currentWritePath = `users/${provisioned.user.uid}`;
+      await setDoc(doc(targetDb, 'users', provisioned.user.uid), {
         uid: provisioned.user.uid,
         email: provisioned.credentials.authEmail,
         displayName: sanitizeStr(fullName, 120),
@@ -1053,13 +1085,15 @@ export async function createAgentWithDocsAndLog(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
       if (claimedInvite) {
+        currentWritePath = `signup_invites/${claimedInvite.inviteId}`;
         const nextUsed = claimedInvite.usedCount + 1;
         const nextActive =
           claimedInvite.maxUses > 0 && nextUsed >= claimedInvite.maxUses
             ? false
             : true;
-        coreBatch.update(
+        await updateDoc(
           doc(targetDb, 'signup_invites', claimedInvite.inviteId),
           {
             usedCount: nextUsed,
@@ -1070,17 +1104,24 @@ export async function createAgentWithDocsAndLog(
           },
         );
       }
-    } else if (
-      options?.selfSignup &&
-      !options?.publicSignup &&
-      actor.role === 'agent'
-    ) {
-      coreBatch.update(doc(targetDb, 'users', actor.uid), {
-        linkedAgentId: agentId,
-        updatedAt: serverTimestamp(),
-      });
+
+      currentWritePath = `agents/${agentId}`;
+      await setDoc(doc(targetDb, 'agents', agentId), agentPayload);
+    } else {
+      const coreBatch = writeBatch(targetDb);
+      coreBatch.set(doc(targetDb, 'agents', agentId), agentPayload);
+      if (
+        options?.selfSignup &&
+        !options?.publicSignup &&
+        actor.role === 'agent'
+      ) {
+        coreBatch.update(doc(targetDb, 'users', actor.uid), {
+          linkedAgentId: agentId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await coreBatch.commit();
     }
-    await coreBatch.commit();
 
     // If staff created this agent, register the newly provisioned portal login doc on secondaryDb
     if (!options?.publicSignup && provisioned) {
@@ -1157,15 +1198,27 @@ export async function createAgentWithDocsAndLog(
       credentials: provisioned?.credentials ?? null,
     };
   } catch (error) {
-    if (provisioned) {
-      await provisioned.user.delete().catch(() => {});
+    const activeAuthForError =
+      options?.publicSignup && provisioned ? provisioned.secondaryAuth : auth;
+    try {
+      return handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        currentWritePath,
+        activeAuthForError,
+      );
+    } finally {
+      if (provisioned) {
+        await provisioned.user.delete().catch(() => {});
+      }
     }
-    throw handleFirestoreError(error, OperationType.WRITE, currentWritePath);
   } finally {
     if (provisioned) {
       await signOut(provisioned.secondaryAuth).catch(() => {});
-      await terminate(provisioned.secondaryDb).catch(() => {});
-      await deleteApp(provisioned.secondaryApp).catch(() => {});
+      if (provisioned.secondaryApp) {
+        await terminate(provisioned.secondaryDb).catch(() => {});
+        await deleteApp(provisioned.secondaryApp).catch(() => {});
+      }
     }
   }
 }
@@ -1523,15 +1576,7 @@ export async function validateConfirmationWritePermission(
     };
   }
 
-  if (actor.role === 'team_leader') {
-    if (liveAgent.cerebusTeamLeader !== (actor.teamLeaderName || '')) {
-      return {
-        allowed: false,
-        path,
-        reason: `You are only authorized to confirm banking details for agents assigned to ${actor.teamLeaderName || 'your team'}.`,
-      };
-    }
-  } else if (actor.role === 'agent') {
+  if (actor.role === 'agent') {
     const verifiedEmailMatch =
       Boolean(currentUser.emailVerified) &&
       Boolean(currentUser.email) &&
@@ -1899,9 +1944,9 @@ export async function verifyAgentDocumentsByAdmin(
   notes: string,
   actor: UserAccount,
 ): Promise<void> {
-  if (actor.role !== 'admin') {
+  if (!isAdminOrSuper(actor.role)) {
     throw new Error(
-      'Only an Admin user can verify and confirm agent documents before Super User confirmation.',
+      'Only an Admin or Super User can verify and confirm Admin agent documents.',
     );
   }
   const hasAnyDoc = Boolean(
@@ -1920,11 +1965,16 @@ export async function verifyAgentDocumentsByAdmin(
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
   const cleanNotes = sanitizeStr(notes, FIELD_LIMITS.reviewerNotes);
   const actorName = sanitizeStr(actor.displayName, 120);
+  const actingAsSuper = isSuperUser(actor.role);
+  const confirmedByLabel = sanitizeStr(
+    actingAsSuper ? `${actor.displayName} (Super User)` : actor.displayName,
+    120,
+  );
 
   batch.update(doc(db, 'agents', agent.agentId), {
     docsAdminConfirmed: true,
     docsAdminConfirmedByUid: actor.uid,
-    docsAdminConfirmedByName: actorName,
+    docsAdminConfirmedByName: confirmedByLabel,
     docsAdminConfirmedAt: nowIso,
     docsSuperConfirmed: false,
     docsSuperConfirmedByUid: '',
@@ -1952,14 +2002,18 @@ export async function verifyAgentDocumentsByAdmin(
     cycleMonth: '',
     isLateAfterCutoff: false,
     summary: sanitizeStr(
-      `Admin ${actor.displayName} verified and confirmed compliance documents for ${agent.cerebusAgentCode}. Ready for Super User confirmation.`,
+      actingAsSuper
+        ? `Super User ${actor.displayName} verified and confirmed Admin compliance documents on behalf of Admin for ${agent.cerebusAgentCode}. Ready for Super User confirmation.`
+        : `Admin ${actor.displayName} verified and confirmed compliance documents for ${agent.cerebusAgentCode}. Ready for Super User confirmation.`,
       FIELD_LIMITS.summary,
     ),
     changes: [
       {
         field: 'Admin document verification',
         previousValue: agent.docsAdminConfirmed ? 'Confirmed' : 'Not Confirmed',
-        newValue: 'Confirmed',
+        newValue: actingAsSuper
+          ? 'Confirmed (Super User on behalf of Admin)'
+          : 'Confirmed',
       },
       ...(cleanNotes
         ? [
@@ -2464,82 +2518,9 @@ export async function updateUserRole(
   }
 
   const normalizedTeamLeader =
-    role === 'team_leader' ? sanitizeStr(teamLeaderName, 120) : '';
-
-  if (role === 'team_leader') {
-    if (!normalizedTeamLeader) {
-      throw new Error('Please select a Team Leader scope.');
-    }
-
-    const normalizedTargetName = (targetUser.displayName || '')
-      .trim()
-      .toLowerCase();
-    const matchingOfficial = OFFICIAL_TEAM_LEADERS.find(
-      (tl) => tl.toLowerCase() === normalizedTargetName,
-    );
-    if (
-      matchingOfficial &&
-      normalizedTeamLeader.toLowerCase() !== matchingOfficial.toLowerCase()
-    ) {
-      throw new Error(
-        `A team leader cannot belong to another team leader (${matchingOfficial} cannot be assigned under ${normalizedTeamLeader}).`,
-      );
-    }
-
-    const existingLeadersSnap = await getDocs(
-      query(
-        collection(db, 'users'),
-        where('role', '==', 'team_leader'),
-        where('teamLeaderName', '==', normalizedTeamLeader),
-      ),
-    );
-    const conflictUser = existingLeadersSnap.docs.find(
-      (d) => d.id !== targetUser.uid,
-    );
-    if (conflictUser) {
-      throw new Error(
-        `"${normalizedTeamLeader}" is already assigned to another team leader account. A team leader cannot belong to another team leader.`,
-      );
-    }
-
-    if (targetUser.linkedAgentId) {
-      const linkedAgentSnap = await getDoc(
-        doc(db, 'agents', targetUser.linkedAgentId),
-      );
-      if (linkedAgentSnap.exists()) {
-        const linkedAgent = linkedAgentSnap.data() as AgentRecord;
-        if (
-          linkedAgent.cerebusTeamLeader &&
-          linkedAgent.cerebusTeamLeader.toLowerCase() !==
-            normalizedTeamLeader.toLowerCase()
-        ) {
-          throw new Error(
-            `This user belongs to team leader "${linkedAgent.cerebusTeamLeader}" in the agent directory. A team leader cannot belong to another team leader.`,
-          );
-        }
-      }
-    } else if (targetUser.email) {
-      const linkedSnap = await getDocs(
-        query(
-          collection(db, 'agents'),
-          where('emailAddress', '==', targetUser.email.toLowerCase()),
-          limit(1),
-        ),
-      );
-      if (!linkedSnap.empty) {
-        const linkedAgent = linkedSnap.docs[0].data() as AgentRecord;
-        if (
-          linkedAgent.cerebusTeamLeader &&
-          linkedAgent.cerebusTeamLeader.toLowerCase() !==
-            normalizedTeamLeader.toLowerCase()
-        ) {
-          throw new Error(
-            `This user belongs to team leader "${linkedAgent.cerebusTeamLeader}" in the agent directory. A team leader cannot belong to another team leader.`,
-          );
-        }
-      }
-    }
-  }
+    role === 'team_leader' && teamLeaderName.trim()
+      ? sanitizeStr(teamLeaderName, 120)
+      : '';
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', targetUser.uid), {
@@ -2794,6 +2775,149 @@ export async function purgeLegacySeededData(): Promise<number> {
   }
 }
 
+async function deleteRefsInChunks(
+  refs: DocumentReference[],
+  errorPath: string,
+): Promise<void> {
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+    const chunk = refs.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const ref of chunk) {
+      batch.delete(ref);
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, errorPath);
+    }
+  }
+}
+
+export async function removeSingleAgent(
+  agent: AgentRecord,
+  actor: UserAccount,
+): Promise<void> {
+  if (!isSuperUser(actor.role)) {
+    throw new Error('Only a Super User can permanently remove an agent.');
+  }
+
+  const [bankSnap, docsSnap, confsSnap, logsSnap] = await Promise.all([
+    getDocs(
+      query(
+        collection(db, 'bank_registry'),
+        where('agentId', '==', agent.agentId),
+      ),
+    ),
+    getDocs(
+      query(
+        collection(db, 'agent_documents'),
+        where('agentId', '==', agent.agentId),
+      ),
+    ),
+    getDocs(
+      query(
+        collection(db, 'monthly_confirmations'),
+        where('agentId', '==', agent.agentId),
+      ),
+    ),
+    getDocs(
+      query(
+        collection(db, 'audit_logs'),
+        where('agentId', '==', agent.agentId),
+      ),
+    ),
+  ]);
+
+  const refs: DocumentReference[] = [
+    ...bankSnap.docs.map((d) => d.ref),
+    ...docsSnap.docs.map((d) => d.ref),
+    ...confsSnap.docs.map((d) => d.ref),
+    ...logsSnap.docs.map((d) => d.ref),
+    doc(db, 'agents', agent.agentId),
+  ];
+
+  if (
+    agent.ownerUid &&
+    agent.ownerUid !== 'public_signup' &&
+    agent.ownerUid !== actor.uid
+  ) {
+    const ownerSnap = await getDoc(doc(db, 'users', agent.ownerUid));
+    if (ownerSnap.exists()) {
+      const ownerData = ownerSnap.data() as UserAccount;
+      if (
+        ownerData.role === 'agent' &&
+        !isPrimarySuperUserAccount(ownerData)
+      ) {
+        refs.push(ownerSnap.ref);
+      }
+    }
+  }
+
+  await deleteRefsInChunks(refs, `agents/${agent.agentId}`);
+}
+
+export interface RemoveAllAgentsResult {
+  removedAgents: number;
+  removedConfirmations: number;
+  removedDocs: number;
+  removedAgentUsers: number;
+}
+
+export async function removeAllAgents(
+  actor: UserAccount,
+): Promise<RemoveAllAgentsResult> {
+  if (!isSuperUser(actor.role)) {
+    throw new Error('Only a Super User can remove all agents.');
+  }
+
+  const [bankSnap, docsSnap, confsSnap, logsSnap, agentsSnap, agentUsersSnap] =
+    await Promise.all([
+      getDocs(collection(db, 'bank_registry')),
+      getDocs(collection(db, 'agent_documents')),
+      getDocs(collection(db, 'monthly_confirmations')),
+      getDocs(collection(db, 'audit_logs')),
+      getDocs(collection(db, 'agents')),
+      getDocs(query(collection(db, 'users'), where('role', '==', 'agent'))),
+    ]);
+
+  const agentLogRefs = logsSnap.docs
+    .filter((d) => {
+      const data = d.data() as { agentId?: string };
+      return data.agentId && data.agentId !== 'system_access';
+    })
+    .map((d) => d.ref);
+
+  const removableAgentUserRefs = agentUsersSnap.docs
+    .filter((d) => {
+      const u = d.data() as UserAccount;
+      return (
+        u.role === 'agent' &&
+        u.uid !== actor.uid &&
+        !isPrimarySuperUserAccount(u)
+      );
+    })
+    .map((d) => d.ref);
+
+  const refs: DocumentReference[] = [
+    ...bankSnap.docs.map((d) => d.ref),
+    ...docsSnap.docs.map((d) => d.ref),
+    ...confsSnap.docs.map((d) => d.ref),
+    ...agentLogRefs,
+    ...agentsSnap.docs.map((d) => d.ref),
+    ...removableAgentUserRefs,
+  ];
+
+  await deleteRefsInChunks(refs, 'agents/all');
+
+  return {
+    removedAgents: agentsSnap.size,
+    removedConfirmations: confsSnap.size,
+    removedDocs: docsSnap.size,
+    removedAgentUsers: removableAgentUserRefs.length,
+  };
+}
+
 function generateSecureInviteId(): string {
   const bytes = new Uint8Array(12);
   window.crypto.getRandomValues(bytes);
@@ -2829,20 +2953,12 @@ export async function createSignupInvite(
   }
 
   const cleanTeamLeader =
-    input.role === 'team_leader' || input.role === 'agent'
+    input.role === 'agent'
       ? sanitizeStr(
-          actor.role === 'team_leader'
-            ? actor.teamLeaderName || ''
-            : input.teamLeaderName || '',
+          input.teamLeaderName || actor.teamLeaderName || '',
           120,
         )
       : '';
-
-  if (input.role === 'team_leader' && !cleanTeamLeader) {
-    throw new Error(
-      'Please select the Team Leader scope for a Team Leader signup link.',
-    );
-  }
 
   const cleanArea =
     input.role === 'agent'

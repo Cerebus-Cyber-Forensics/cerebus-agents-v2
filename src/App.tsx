@@ -18,7 +18,6 @@ import {
   LogOut,
   Menu,
   Moon,
-  Plus,
   Shield,
   Sun,
   UserCheck,
@@ -234,16 +233,30 @@ function LedgerDashboard() {
 
     setDataLoading(true);
 
+    const reportListenerError = (
+      err: unknown,
+      operationType: OperationType,
+      path: string,
+    ) => {
+      try {
+        handleFirestoreError(err, operationType, path);
+      } catch (wrapped) {
+        setAuthError(
+          wrapped instanceof Error
+            ? wrapped.message
+            : `Unable to load ${path}.`,
+        );
+        setDataLoading(false);
+      }
+    };
+
     const buildQuery = (colName: string) => {
       const colRef = collection(db, colName);
-      if (isAdminOrSuper(userAccount.role)) {
+      if (
+        isAdminOrSuper(userAccount.role) ||
+        userAccount.role === 'team_leader'
+      ) {
         return colRef;
-      }
-      if (userAccount.role === 'team_leader') {
-        return query(
-          colRef,
-          where('cerebusTeamLeader', '==', userAccount.teamLeaderName || '__none__'),
-        );
       }
       if (auth.currentUser?.emailVerified) {
         return query(
@@ -254,13 +267,17 @@ function LedgerDashboard() {
       return query(colRef, where('ownerUid', '==', userAccount.uid));
     };
 
-    if (isAdminOrSuper(userAccount.role) && !cleanupChecked) {
+    if (isSuperUser(userAccount.role) && !cleanupChecked) {
       setCleanupChecked(true);
-      void purgeLegacySeededData().then((purged) => {
-        if (purged > 0) {
-          showToast('Removed legacy preset records from database.');
-        }
-      });
+      void purgeLegacySeededData()
+        .then((purged) => {
+          if (purged > 0) {
+            showToast('Removed legacy preset records from database.');
+          }
+        })
+        .catch(() => {
+          // Non-fatal cleanup
+        });
     }
 
     unsubs.push(
@@ -271,7 +288,7 @@ function LedgerDashboard() {
           setAgents(list);
           setDataLoading(false);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'agents'),
+        (err) => reportListenerError(err, OperationType.LIST, 'agents'),
       ),
     );
 
@@ -284,7 +301,7 @@ function LedgerDashboard() {
           );
         },
         (err) =>
-          handleFirestoreError(
+          reportListenerError(
             err,
             OperationType.LIST,
             'monthly_confirmations',
@@ -298,7 +315,7 @@ function LedgerDashboard() {
         (snap) => {
           setAuditLogs(snap.docs.map((d) => d.data() as AuditLogEntry));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'audit_logs'),
+        (err) => reportListenerError(err, OperationType.LIST, 'audit_logs'),
       ),
     );
 
@@ -331,7 +348,7 @@ function LedgerDashboard() {
               }
             }
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users'),
+          (err) => reportListenerError(err, OperationType.LIST, 'users'),
         ),
       );
     }
@@ -368,6 +385,23 @@ function LedgerDashboard() {
     );
   }, [agents, userAccount]);
 
+  const handleRetryProfileLoad = async () => {
+    const fbUser = auth.currentUser;
+    if (!fbUser) return;
+    setAuthError('');
+    setAuthReady(false);
+    try {
+      const profile = await ensureUserProfile(fbUser);
+      setUserAccount(profile);
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Unable to load user profile.',
+      );
+    } finally {
+      setAuthReady(true);
+    }
+  };
+
   if (isInviteSignupMode) {
     return <InviteSignupPortal />;
   }
@@ -381,6 +415,49 @@ function LedgerDashboard() {
   }
 
   if (!userAccount) {
+    if (auth.currentUser && authError) {
+      const isOfflineError =
+        authError.toLowerCase().includes('offline') ||
+        authError.toLowerCase().includes('unavailable');
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5 text-center">
+            <div className="w-11 h-11 rounded-full bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-lg font-semibold text-slate-900">
+                {isOfflineError
+                  ? 'Connection to Ledger Interrupted'
+                  : 'Unable to Load Session Profile'}
+              </h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                {isOfflineError
+                  ? 'Could not reach the database server right now. Check your internet connection and retry.'
+                  : 'Your account is signed in, but we could not load your profile permissions. Please retry or sign out and back in.'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleRetryProfileLoad()}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer"
+              >
+                <span>Retry Connection</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void signOut(auth)}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return <LoginGate />;
   }
 
@@ -642,24 +719,14 @@ function LedgerDashboard() {
 
           <div className="flex items-center gap-3 shrink-0">
             {isStaff && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSignupLinkOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Link2 className="w-3.5 h-3.5 text-[#0812B8]" />
-                  <span className="hidden sm:inline">Signup Link</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormModal({ mode: 'create', agent: null })}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Agent</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => setSignupLinkOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Signup Link</span>
+              </button>
             )}
           </div>
         </header>
@@ -690,9 +757,7 @@ function LedgerDashboard() {
                   agents={agents}
                   confirmations={confirmations}
                   activeCycle={activeCycle}
-                  onAddAgent={() =>
-                    setFormModal({ mode: 'create', agent: null })
-                  }
+                  actor={userAccount}
                   onOpenSignupLink={() => setSignupLinkOpen(true)}
                   onViewAgent={(agent) => setSelectedAgentId(agent.agentId)}
                   onExpandPhoto={(photo) => setExpandedPhoto(photo)}
@@ -872,6 +937,7 @@ function LedgerDashboard() {
           }
           onPreviewDoc={(docId, title) => setPreviewDoc({ docId, title })}
           onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+          onAgentDeleted={() => setSelectedAgentId(null)}
           onToast={showToast}
         />
       )}
@@ -914,8 +980,6 @@ function LedgerDashboard() {
         <SignupLinkModal
           activeCycle={activeCycle}
           actor={userAccount}
-          users={platformUsers}
-          teamLeaderOptions={teamLeaderOptions}
           onClose={() => setSignupLinkOpen(false)}
           onToast={showToast}
         />

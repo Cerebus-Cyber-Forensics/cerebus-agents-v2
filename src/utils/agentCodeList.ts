@@ -68,7 +68,6 @@ export const OFFICIAL_AGENT_CODES = [
   'CCF094',
   'CCF096',
   'CCF098',
-  'CCF098.',
   'CCF099',
   'CCF100',
   'CCF102',

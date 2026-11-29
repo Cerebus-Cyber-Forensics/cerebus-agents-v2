@@ -75,13 +75,11 @@ service cloud.firestore {
       return isSuperUser() || isOnlyAdminRole();
     }
 
-    function isTeamLeaderFor(leaderName) {
+    function isTeamLeader() {
       return hasUserDoc()
         && isActiveUserData(userDoc())
         && ('role' in userDoc())
-        && userDoc().role == 'team_leader'
-        && ('teamLeaderName' in userDoc())
-        && userDoc().teamLeaderName == leaderName;
+        && userDoc().role == 'team_leader';
     }
 
     function isAgentRecordOwner(data) {
@@ -144,9 +142,9 @@ service cloud.firestore {
         && isValidId(agentId)
         && agentExistsOrCreatedInBatch(agentId)
         && (
+          isAgentRecordOwner(parentAgentData(agentId)) ||
           isAdmin() ||
-          isTeamLeaderFor(parentAgentData(agentId).cerebusTeamLeader) ||
-          isAgentRecordOwner(parentAgentData(agentId))
+          isTeamLeader()
         );
     }
 
@@ -156,7 +154,8 @@ service cloud.firestore {
         && (
           data.ownerUid == parentAgentData(data.agentId).ownerUid ||
           isAgentRecordOwner(data) ||
-          isAdmin()
+          isAdmin() ||
+          isTeamLeader()
         );
     }
 
@@ -176,7 +175,7 @@ service cloud.firestore {
         || incoming().docsSuperConfirmed == false
         || (('docsAdminConfirmed' in incoming()) && incoming().docsAdminConfirmed == true);
       return consistentHierarchy
-        && (!adminEnabling || (isOnlyAdminRole() && (!('docsSuperConfirmed' in incoming()) || incoming().docsSuperConfirmed == false)))
+        && (!adminEnabling || (isAdmin() && (!('docsSuperConfirmed' in incoming()) || incoming().docsSuperConfirmed == false)))
         && (!superEnabling || (isSuperUser() && ('docsAdminConfirmed' in existing()) && existing().docsAdminConfirmed == true && ('docsAdminConfirmed' in incoming()) && incoming().docsAdminConfirmed == true));
     }
 
@@ -192,30 +191,31 @@ service cloud.firestore {
         && (!superEnabling || (isSuperUser() && existing().verificationStatus == 'admin_verified' && ('adminConfirmed' in existing()) && existing().adminConfirmed == true && incoming().verificationStatus == 'verified' && ('adminConfirmed' in incoming()) && incoming().adminConfirmed == true));
     }
 
+    function isValidInviteClaimData(userData, inv, nextInv) {
+      return inv.active == true
+        && (inv.maxUses == 0 || inv.usedCount < inv.maxUses)
+        && userData.role == inv.role
+        && (
+          !('teamLeaderName' in userData) ||
+          userData.teamLeaderName == '' ||
+          (
+            userData.role == 'team_leader' &&
+            userData.teamLeaderName == inv.teamLeaderName
+          )
+        )
+        && nextInv.usedCount == inv.usedCount + 1
+        && nextInv.lastUsedByUid == request.auth.uid;
+    }
+
     function isValidInviteRoleClaim(userData) {
       return ('inviteId' in userData)
         && isValidId(userData.inviteId)
         && exists(/databases/$(database)/documents/signup_invites/$(userData.inviteId))
-        && get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.active == true
-        && (
-          get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.maxUses == 0 ||
-          get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.usedCount < get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.maxUses
-        )
-        && userData.role == get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.role
-        && (
-          userData.role != 'team_leader' ||
-          (
-            ('teamLeaderName' in userData) &&
-            userData.teamLeaderName == get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.teamLeaderName &&
-            userData.teamLeaderName.size() >= 1
-          )
-        )
-        && (
-          userData.role == 'team_leader' ||
-          !('teamLeaderName' in userData) ||
-          userData.teamLeaderName == ''
-        )
-        && getAfter(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.usedCount == get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data.usedCount + 1;
+        && isValidInviteClaimData(
+          userData,
+          get(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data,
+          getAfter(/databases/$(database)/documents/signup_invites/$(userData.inviteId)).data
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -257,14 +257,13 @@ service cloud.firestore {
         && isValidId(data.inviteId)
         && data.role in ['super_user', 'admin', 'team_leader', 'agent']
         && data.teamLeaderName is string && data.teamLeaderName.size() <= 120
-        && (data.role != 'team_leader' || data.teamLeaderName.size() >= 1)
         && data.geographicArea is string && data.geographicArea.size() <= 120
         && data.label is string && data.label.size() <= 120
         && data.active is bool
-        && data.maxUses is number && data.maxUses >= 0 && data.maxUses <= 10000
-        && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 10000
+        && data.maxUses is number && data.maxUses >= 0 && data.maxUses <= 1000000
+        && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 1000000
         && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
-        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdByName is string && data.createdByName.size() <= 120
         && data.createdByRole in ['super_user', 'admin', 'team_leader', 'agent']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
@@ -499,7 +498,7 @@ service cloud.firestore {
         && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
         && (
           (isBootstrappedSuperUser() && incoming().role == 'super_user') ||
-          (incoming().role == 'agent' && (!('inviteId' in incoming()) || incoming().inviteId == '')) ||
+          incoming().role == 'agent' ||
           isValidInviteRoleClaim(incoming())
         );
 
@@ -510,16 +509,12 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (
-            isSuperUser()
-            && (incoming().role == 'team_leader' || !('teamLeaderName' in incoming()) || incoming().teamLeaderName == '')
-          ) ||
+          isSuperUser() ||
           (
             isAdmin()
             && !(existing().role in ['super_user', 'admin'])
             && incoming().role in ['team_leader', 'agent']
             && !isPrimarySuperUserEmail(existing().email)
-            && (incoming().role == 'team_leader' || !('teamLeaderName' in incoming()) || incoming().teamLeaderName == '')
           ) ||
           (
             request.auth.uid == uid
@@ -568,13 +563,9 @@ service cloud.firestore {
           (isSuperUser() && incoming().createdByRole == 'super_user' && incoming().role in ['super_user', 'admin', 'team_leader', 'agent']) ||
           (isOnlyAdminRole() && incoming().createdByRole == 'admin' && incoming().role in ['team_leader', 'agent']) ||
           (
-            hasUserDoc()
-            && isActiveUserData(userDoc())
-            && userDoc().role == 'team_leader'
+            isTeamLeader()
             && incoming().createdByRole == 'team_leader'
             && incoming().role == 'agent'
-            && ('teamLeaderName' in userDoc())
-            && incoming().teamLeaderName == userDoc().teamLeaderName
           )
         );
 
@@ -592,16 +583,6 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            (
-              isSuperUser() ||
-              (isOnlyAdminRole() && existing().role in ['team_leader', 'agent']) ||
-              (existing().createdByUid == request.auth.uid && existing().role == 'agent')
-            )
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'active', 'maxUses', 'label', 'updatedAt'
-            ])
-          ) ||
-          (
             existing().active == true
             && (existing().maxUses == 0 || existing().usedCount < existing().maxUses)
             && incoming().maxUses == existing().maxUses
@@ -615,9 +596,16 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'usedCount', 'lastUsedByUid', 'lastUsedAt', 'active', 'updatedAt'
             ])
-            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.inviteId == inviteId
-            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == existing().role
+          ) ||
+          (
+            (
+              isSuperUser() ||
+              (isOnlyAdminRole() && existing().role in ['team_leader', 'agent']) ||
+              (existing().createdByUid == request.auth.uid && existing().role == 'agent')
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'active', 'maxUses', 'label', 'updatedAt'
+            ])
           )
         );
 
@@ -630,13 +618,13 @@ service cloud.firestore {
     match /agents/{agentId} {
       allow get: if isSignedIn() && isValidId(agentId) && (
         isAdmin() ||
-        isTeamLeaderFor(existing().cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(existing())
       );
 
       allow list: if isSignedIn() && (
         isAdmin() ||
-        isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(resource.data)
       );
 
@@ -651,9 +639,9 @@ service cloud.firestore {
             isSignedIn()
             && incoming().createdByUid == request.auth.uid
             && (
+              (incoming().ownerUid == request.auth.uid && incoming().status == 'active') ||
               isAdmin() ||
-              isTeamLeaderFor(incoming().cerebusTeamLeader) ||
-              (incoming().ownerUid == request.auth.uid && incoming().status == 'active')
+              isTeamLeader()
             )
           ) ||
           (
@@ -674,7 +662,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            isTeamLeaderFor(existing().cerebusTeamLeader)
+            isTeamLeader()
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'geographicArea', 'firstName', 'middleNames', 'surname', 'nationality',
               'idDocumentType', 'idPassportNumber', 'cellphoneNumber', 'whatsappNumber',
@@ -714,13 +702,13 @@ service cloud.firestore {
     match /monthly_confirmations/{confirmationId} {
       allow get: if isSignedIn() && isValidId(confirmationId) && (
         isAdmin() ||
-        isTeamLeaderFor(existing().cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(existing())
       );
 
       allow list: if isSignedIn() && (
         isAdmin() ||
-        isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(resource.data)
       );
 
@@ -763,7 +751,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
-            isTeamLeaderFor(existing().cerebusTeamLeader)
+            isTeamLeader()
             && existing().verificationStatus != 'verified'
             && incoming().verificationStatus in ['confirmed', 'late_flagged', 'rejected']
             && (!('adminConfirmed' in incoming()) || incoming().adminConfirmed == false)
@@ -802,11 +790,11 @@ service cloud.firestore {
     match /agent_documents/{docId} {
       allow get: if isSignedIn() && isValidId(docId) && (
         isAdmin() ||
-        isTeamLeaderFor(existing().cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(existing())
       );
 
-      allow list: if isAdmin();
+      allow list: if isAdmin() || isTeamLeader();
 
       allow create: if isValidId(docId)
         && isValidAgentDocument(incoming())
@@ -819,7 +807,8 @@ service cloud.firestore {
             && isAuthorizedToWriteAgentPath(incoming().agentId)
             && (
               incoming().ownerUid == parentAgentData(incoming().agentId).ownerUid ||
-              isAdmin()
+              isAdmin() ||
+              isTeamLeader()
             )
           ) ||
           (
@@ -836,13 +825,13 @@ service cloud.firestore {
     match /audit_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         isAdmin() ||
-        isTeamLeaderFor(existing().cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(existing())
       );
 
       allow list: if isSignedIn() && (
         isAdmin() ||
-        isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
+        isTeamLeader() ||
         isAgentRecordOwner(resource.data)
       );
 
@@ -868,7 +857,8 @@ service cloud.firestore {
                 isAuthorizedToWriteAgentPath(incoming().agentId) &&
                 (
                   incoming().ownerUid == parentAgentData(incoming().agentId).ownerUid ||
-                  isAgentRecordOwner(incoming())
+                  isAgentRecordOwner(incoming()) ||
+                  isTeamLeader()
                 )
               )
             )
@@ -888,7 +878,7 @@ service cloud.firestore {
 
     match /bank_registry/{bankKey} {
       allow get: if isValidId(bankKey) && bankKey.matches('^bk_[a-f0-9]{64}$');
-      allow list: if isAdmin();
+      allow list: if isAdmin() || isTeamLeader();
 
       allow create: if isValidId(bankKey)
         && bankKey.matches('^bk_[a-f0-9]{64}$')

@@ -875,7 +875,7 @@
         },
         "teamLeaderName": {
           "type": "string",
-          "description": "Assigned team leader scope when role is team_leader, or optional pre-fill for agent.",
+          "description": "Optional pre-filled team leader scope when generating an agent signup link.",
           "maxLength": 120
         },
         "geographicArea": {
