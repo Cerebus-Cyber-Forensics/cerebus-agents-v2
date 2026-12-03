@@ -158,11 +158,16 @@ export function AgentsDirectoryView({
         const haystack = [
           agent.cerebusAgentCode,
           getAgentFullName(agent),
+          agent.informalName,
           `${agent.firstName || ''} ${agent.surname || ''}`.trim(),
           agent.emailAddress,
           agent.email,
           agent.cerebusTeamLeader,
           agent.geographicArea,
+          agent.countryOfBirth || agent.nationality,
+          agent.residentialAddress,
+          agent.suburb,
+          agent.townCity,
           agent.bankNameAndCode,
           agent.idPassportNumber,
           agent.cellphoneNumber,
@@ -203,23 +208,42 @@ export function AgentsDirectoryView({
     if (filteredAgents.length === 0) return;
 
     const headers = [
-      'Cerebus agent code',
+      'Skhokho agent code',
       'Agent Status',
       'Full Name',
       'First name',
       'Middle names',
       'Surname',
-      'Email Address',
+      'Informal name',
+      'Email',
       'Contact Email',
       'Cellphone number',
-      'Whatsapp number',
-      'Geographic area',
+      'WhatsApp number',
+      'Sales area',
       'Cerebus team leader',
-      'Nationality',
+      'MoMo agent',
+      'Country of birth',
+      'Country code',
       'ID document type',
-      'ID/Passport number',
+      'ID document expire date',
+      'ID document number',
+      'Date of birth',
+      'Gender',
+      'Disabled',
+      'Disability type',
+      'Residential address',
+      'Street number',
+      'Street name',
+      'Suburb',
+      'Town/city',
+      'Postal code',
+      'Province',
+      'Next of kin name',
+      'Next of Kin contact number',
+      'Next of Kin relationship',
       'T-shirt style',
       'T-shirt size',
+      'Hat size',
       'Bank name and code',
       'Account holder name',
       'Account type',
@@ -251,17 +275,36 @@ export function AgentsDirectoryView({
         a.firstName,
         a.middleNames,
         a.surname,
+        a.informalName || '',
         (a.emailAddress || '').replace(/\s+/g, ''),
         (a.email || '').replace(/\s+/g, ''),
         (a.cellphoneNumber || '').replace(/\s+/g, ''),
         (a.whatsappNumber || '').replace(/\s+/g, ''),
         a.geographicArea,
         a.cerebusTeamLeader,
-        a.nationality,
+        a.momoAgent || 'No',
+        a.countryOfBirth || a.nationality || '',
+        a.countryCode || '',
         a.idDocumentType,
+        a.passportExpiryDate || '',
         a.idPassportNumber,
+        a.dateOfBirth || '',
+        a.gender || '',
+        a.isDisabled || 'No',
+        a.disabilityType || '',
+        a.residentialAddress || '',
+        a.streetNumber || '',
+        a.streetName || '',
+        a.suburb || '',
+        a.townCity || '',
+        a.postalCode || '',
+        a.province || '',
+        a.nextOfKinName || '',
+        (a.nextOfKinContactNumber || '').replace(/\s+/g, ''),
+        a.nextOfKinRelationship || '',
         a.tShirtStyle,
         a.tShirtSize,
+        a.hatSize || '',
         conf?.bankNameAndCode || a.bankNameAndCode,
         conf?.accountHolderName || a.accountHolderName,
         conf?.accountType || a.accountType,
@@ -409,19 +452,15 @@ export function AgentsDirectoryView({
         <select
           value={areaFilter}
           onChange={(e) => setAreaFilter(e.target.value)}
-          aria-label="Filter by location / geographic area"
+          aria-label="Filter by sales area"
           className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
         >
-          <option value="all">All Locations (KZN & GAU)</option>
-          <option value="KZN">KZN</option>
-          <option value="GAU">GAU</option>
-          {areas
-            .filter((a) => a !== 'KZN' && a !== 'GAU')
-            .map((a) => (
-              <option key={a} value={a}>
-                {a}
-              </option>
-            ))}
+          <option value="all">All Sales Areas</option>
+          {areas.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
         </select>
 
         <select

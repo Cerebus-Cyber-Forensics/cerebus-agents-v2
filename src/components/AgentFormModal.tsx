@@ -13,8 +13,11 @@ import {
 } from 'lucide-react';
 import {
   checkDuplicateBankDetails,
+  checkDuplicateIdentity,
   createAgentWithDocsAndLog,
   DuplicateBankCheckResult,
+  DuplicateIdentityCheckResult,
+  fetchAssignedAgentCodesFromRegistry,
   updateAgentPersonalInfoAndDocs,
 } from '../services/ledgerService';
 import {
@@ -22,30 +25,48 @@ import {
   AccountType,
   AgentRecord,
   AgentStatus,
+  COUNTRY_OF_BIRTH_NAMES,
+  COUNTRY_OF_BIRTH_PRESETS,
   FIELD_LIMITS,
+  GENDER_OPTIONS,
+  GenderOption,
   GeneratedAgentCredentials,
-  GEOGRAPHIC_AREAS,
+  getDialCodeForCountry,
+  HAT_SIZES,
+  HatSize,
   ID_DOCUMENT_TYPES,
   IdDocumentType,
   isAdminOrSuper,
+  NEXT_OF_KIN_RELATIONSHIPS,
+  normalizeProvinceOption,
+  normalizeSalesAreaOption,
   OFFICIAL_TEAM_LEADERS,
   ProcessedProfilePhoto,
   ProcessedUploadFile,
+  PROVINCE_OPTIONS,
+  SALES_AREA_OPTIONS,
   TSHIRT_SIZES,
   TSHIRT_STYLES,
   TShirtSize,
   TShirtStyle,
   UserAccount,
+  YES_NO_OPTIONS,
+  YesNo,
 } from '../types';
+import { OFFICIAL_AGENT_CODES } from '../utils/agentCodeList';
 import { getAgentFullName } from '../utils/cycleUtils';
 import { processProfilePhotoFile, processUploadFile } from '../utils/fileUtils';
+import { BankSelectInput } from './BankSelectInput';
+import { FinalConfirmationModal } from './FinalConfirmationModal';
 import {
   ExpandedPhotoTarget,
   PhotoLightboxModal,
 } from './PhotoLightboxModal';
-import { FinalConfirmationModal } from './FinalConfirmationModal';
+import {
+  ParsedResidentialAddress,
+  ResidentialAddressAutocomplete,
+} from './ResidentialAddressAutocomplete';
 import { SearchableSelect } from './SearchableSelect';
-import { OFFICIAL_AGENT_CODES } from '../utils/agentCodeList';
 
 interface AgentFormModalProps {
   mode: 'create' | 'edit';
@@ -70,27 +91,20 @@ interface AgentFormModalProps {
   }) => void;
 }
 
-function normalizeAreaOption(raw?: string): string {
+function normalizeInitialCountry(raw?: string): string {
   const trimmed = (raw || '').trim();
-  if (!trimmed) return '';
-  const upper = trimmed.toUpperCase();
-  if (
-    upper === 'KZN' ||
-    upper.includes('KWAZULU') ||
-    upper.includes('DURBAN')
-  ) {
-    return 'KZN';
-  }
-  if (
-    upper === 'GAU' ||
-    upper.includes('GAUTENG') ||
-    upper.includes('JOHANNESBURG') ||
-    upper.includes('PRETORIA') ||
-    upper.includes('SANDTON')
-  ) {
-    return 'GAU';
-  }
-  return trimmed;
+  if (!trimmed) return 'South Africa';
+  if (trimmed.toLowerCase() === 'south african') return 'South Africa';
+  const match = COUNTRY_OF_BIRTH_PRESETS.find(
+    (c) => c.country.toLowerCase() === trimmed.toLowerCase(),
+  );
+  return match ? match.country : trimmed;
+}
+
+function isPhoneNumberOver100M(raw: string): boolean {
+  const cleaned = raw.replace(/\s+/g, '').replace(/^\+/, '');
+  if (!/^\d+$/.test(cleaned)) return false;
+  return Number(cleaned) > 100_000_000;
 }
 
 export function AgentFormModal({
@@ -111,35 +125,12 @@ export function AgentFormModal({
   const isEdit = mode === 'edit' && Boolean(initialAgent);
   const canEditAdminFields = !isEdit || isAdminOrSuper(actor?.role);
   const isInlineSignup = (selfSignup || publicSignup) && !onClose;
+  const showUsernameField = !isEdit && !(selfSignup && !publicSignup);
 
-  const [emailAddress, setEmailAddress] = useState(
-    initialAgent?.emailAddress ||
-      (selfSignup && !publicSignup && actor ? actor.email : ''),
-  );
-  const [cerebusAgentCode, setCerebusAgentCode] = useState(
-    initialAgent?.cerebusAgentCode || '',
-  );
-
-  const availableAgentCodes = React.useMemo(() => {
-    const takenCodes = new Set(
-      allAgents
-        .filter((a) => !initialAgent || a.agentId !== initialAgent.agentId)
-        .map((a) => (a.cerebusAgentCode || '').trim().toUpperCase())
-        .filter(Boolean),
-    );
-    const codesSet = new Set<string>(OFFICIAL_AGENT_CODES as readonly string[]);
-    if (initialAgent?.cerebusAgentCode) {
-      codesSet.add(initialAgent.cerebusAgentCode.trim().toUpperCase());
-    }
-    if (cerebusAgentCode.trim()) {
-      codesSet.add(cerebusAgentCode.trim().toUpperCase());
-    }
-    return Array.from(codesSet)
-      .filter((code) => !takenCodes.has(code))
-      .sort();
-  }, [allAgents, initialAgent, cerebusAgentCode]);
+  // 01. Cerebus assignment
+  const [username, setUsername] = useState('');
   const [geographicArea, setGeographicArea] = useState(() =>
-    normalizeAreaOption(
+    normalizeSalesAreaOption(
       initialAgent?.geographicArea || initialGeographicArea || '',
     ),
   );
@@ -149,6 +140,61 @@ export function AgentFormModal({
       actor?.teamLeaderName ||
       '',
   );
+  const [cerebusAgentCode, setCerebusAgentCode] = useState(
+    initialAgent?.cerebusAgentCode || '',
+  );
+  const [momoAgent, setMomoAgent] = useState<YesNo>(
+    initialAgent?.momoAgent === 'Yes' ? 'Yes' : 'No',
+  );
+
+  const [assignedRegistryCodes, setAssignedRegistryCodes] = useState<string[]>(
+    [],
+  );
+
+  useEffect(() => {
+    let active = true;
+    void fetchAssignedAgentCodesFromRegistry().then((codes) => {
+      if (active) setAssignedRegistryCodes(codes);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const assignedAgentCodesSet = React.useMemo(() => {
+    const taken = new Set<string>();
+    for (const a of allAgents) {
+      if (initialAgent && a.agentId === initialAgent.agentId) continue;
+      const c = (a.cerebusAgentCode || '').trim().toUpperCase();
+      if (c) taken.add(c);
+    }
+    const currentInitialCode = (initialAgent?.cerebusAgentCode || '')
+      .trim()
+      .toUpperCase();
+    for (const code of assignedRegistryCodes) {
+      const normalized = code.trim().toUpperCase();
+      if (normalized && (!isEdit || normalized !== currentInitialCode)) {
+        taken.add(normalized);
+      }
+    }
+    return taken;
+  }, [allAgents, assignedRegistryCodes, initialAgent, isEdit]);
+
+  const allAgentCodeOptions = React.useMemo(() => {
+    const codesSet = new Set<string>(OFFICIAL_AGENT_CODES as readonly string[]);
+    for (const c of assignedAgentCodesSet) {
+      codesSet.add(c);
+    }
+    if (initialAgent?.cerebusAgentCode) {
+      codesSet.add(initialAgent.cerebusAgentCode.trim().toUpperCase());
+    }
+    if (cerebusAgentCode.trim()) {
+      codesSet.add(cerebusAgentCode.trim().toUpperCase());
+    }
+    return Array.from(codesSet).sort();
+  }, [assignedAgentCodesSet, initialAgent, cerebusAgentCode]);
+
+  // 02. Personal identity
   const [firstName, setFirstName] = useState(
     initialAgent?.firstName ||
       (selfSignup && !publicSignup && actor
@@ -164,14 +210,72 @@ export function AgentFormModal({
         ? actor.displayName.split(' ').slice(1).join(' ')
         : ''),
   );
-  const [nationality, setNationality] = useState(
-    initialAgent?.nationality || 'South African',
+  const [informalName, setInformalName] = useState(
+    initialAgent?.informalName || '',
   );
+
+  const initialNormalizedCountry = normalizeInitialCountry(
+    initialAgent?.countryOfBirth || initialAgent?.nationality,
+  );
+  const initialIsPresetCountry = COUNTRY_OF_BIRTH_NAMES.includes(
+    initialNormalizedCountry,
+  );
+  const [countryOfBirthSelect, setCountryOfBirthSelect] = useState<string>(
+    initialIsPresetCountry ? initialNormalizedCountry : 'Other',
+  );
+  const [otherCountryOfBirth, setOtherCountryOfBirth] = useState<string>(
+    initialIsPresetCountry ? '' : initialNormalizedCountry,
+  );
+  const [countryCode, setCountryCode] = useState<string>(
+    initialAgent?.countryCode ||
+      getDialCodeForCountry(initialNormalizedCountry) ||
+      '',
+  );
+
   const [idDocumentType, setIdDocumentType] = useState<IdDocumentType>(
     initialAgent?.idDocumentType || 'National ID',
   );
+  const [passportExpiryDate, setPassportExpiryDate] = useState(
+    initialAgent?.passportExpiryDate || '',
+  );
   const [idPassportNumber, setIdPassportNumber] = useState(
     initialAgent?.idPassportNumber || '',
+  );
+  const [dateOfBirth, setDateOfBirth] = useState(
+    initialAgent?.dateOfBirth || '',
+  );
+  const [gender, setGender] = useState<GenderOption>(
+    initialAgent?.gender === 'Female' ? 'Female' : 'Male',
+  );
+  const [isDisabled, setIsDisabled] = useState<YesNo>(
+    initialAgent?.isDisabled === 'Yes' ? 'Yes' : 'No',
+  );
+  const [disabilityType, setDisabilityType] = useState(
+    initialAgent?.disabilityType || '',
+  );
+
+  const [residentialAddress, setResidentialAddress] = useState(
+    initialAgent?.residentialAddress || '',
+  );
+  const [streetNumber, setStreetNumber] = useState(
+    initialAgent?.streetNumber || '',
+  );
+  const [streetName, setStreetName] = useState(
+    initialAgent?.streetName || '',
+  );
+  const [suburb, setSuburb] = useState(initialAgent?.suburb || '');
+  const [townCity, setTownCity] = useState(initialAgent?.townCity || '');
+  const [postalCode, setPostalCode] = useState(
+    initialAgent?.postalCode || '',
+  );
+  const [province, setProvince] = useState(() =>
+    normalizeProvinceOption(initialAgent?.province || ''),
+  );
+
+  // 03. Contact channels
+  const [emailAddress, setEmailAddress] = useState(
+    initialAgent?.emailAddress ||
+      (selfSignup && !publicSignup && actor ? actor.email : ''),
   );
   const [cellphoneNumber, setCellphoneNumber] = useState(
     (initialAgent?.cellphoneNumber || '').replace(/\s+/g, ''),
@@ -179,6 +283,34 @@ export function AgentFormModal({
   const [whatsappNumber, setWhatsappNumber] = useState(
     (initialAgent?.whatsappNumber || '').replace(/\s+/g, ''),
   );
+  const [nextOfKinName, setNextOfKinName] = useState(
+    initialAgent?.nextOfKinName || '',
+  );
+  const [nextOfKinContactNumber, setNextOfKinContactNumber] = useState(
+    (initialAgent?.nextOfKinContactNumber || '').replace(/\s+/g, ''),
+  );
+
+  const initialRel = (initialAgent?.nextOfKinRelationship || '').trim();
+  const initialIsPresetRel =
+    !initialRel ||
+    (NEXT_OF_KIN_RELATIONSHIPS as readonly string[]).some(
+      (r) => r.toLowerCase() === initialRel.toLowerCase(),
+    );
+  const [nextOfKinRelSelect, setNextOfKinRelSelect] = useState<string>(() => {
+    if (!initialRel) return '';
+    const match = NEXT_OF_KIN_RELATIONSHIPS.find(
+      (r) => r.toLowerCase() === initialRel.toLowerCase(),
+    );
+    return match || 'Other';
+  });
+  const [otherNextOfKinRel, setOtherNextOfKinRel] = useState<string>(
+    initialIsPresetRel ? '' : initialRel,
+  );
+  const [yourComments, setYourComments] = useState(
+    initialAgent?.yourComments || '',
+  );
+
+  // 04. Kit
   const [tShirtStyle, setTShirtStyle] = useState<TShirtStyle>(
     initialAgent?.tShirtStyle && TSHIRT_STYLES.includes(initialAgent.tShirtStyle)
       ? initialAgent.tShirtStyle
@@ -187,12 +319,15 @@ export function AgentFormModal({
   const [tShirtSize, setTShirtSize] = useState<TShirtSize>(
     initialAgent?.tShirtSize || 'M',
   );
-  const [yourComments, setYourComments] = useState(
-    initialAgent?.yourComments || '',
+  const [hatSize, setHatSize] = useState<HatSize>(
+    initialAgent?.hatSize || initialAgent?.tShirtSize || 'M',
   );
+
+  // 05. Payout banking details
   const [bankNameAndCode, setBankNameAndCode] = useState(
     initialAgent?.bankNameAndCode || '',
   );
+  const [missingOtherBankFields, setMissingOtherBankFields] = useState(false);
   const [accountHolderName, setAccountHolderName] = useState(
     initialAgent?.accountHolderName || '',
   );
@@ -204,6 +339,7 @@ export function AgentFormModal({
   );
   const status: AgentStatus = initialAgent?.status || 'active';
 
+  // 06. Compliance documents & UI states
   const [bankFile, setBankFile] = useState<ProcessedUploadFile | null>(null);
   const [idFile, setIdFile] = useState<ProcessedUploadFile | null>(null);
   const [photoFile, setPhotoFile] = useState<ProcessedProfilePhoto | null>(
@@ -217,6 +353,10 @@ export function AgentFormModal({
   const [checkingDuplicateBank, setCheckingDuplicateBank] = useState(false);
   const [duplicateBankResult, setDuplicateBankResult] =
     useState<DuplicateBankCheckResult | null>(null);
+  const [checkingDuplicateIdentity, setCheckingDuplicateIdentity] =
+    useState(false);
+  const [duplicateIdentityResult, setDuplicateIdentityResult] =
+    useState<DuplicateIdentityCheckResult | null>(null);
   const [createdReceipt, setCreatedReceipt] = useState<{
     agentCode: string;
     fullName: string;
@@ -226,6 +366,54 @@ export function AgentFormModal({
   const [expandedPhoto, setExpandedPhoto] =
     useState<ExpandedPhotoTarget | null>(null);
   const [showFinalConfirm, setShowFinalConfirm] = useState(false);
+
+  const resolvedCountryOfBirth =
+    countryOfBirthSelect === 'Other'
+      ? otherCountryOfBirth.trim()
+      : countryOfBirthSelect;
+
+  const resolvedNextOfKinRelationship =
+    nextOfKinRelSelect === 'Other'
+      ? otherNextOfKinRel.trim()
+      : nextOfKinRelSelect;
+
+  useEffect(() => {
+    const cleanId = idPassportNumber.trim();
+    if (cleanId.length < 3 || !firstName.trim() || !surname.trim()) {
+      setDuplicateIdentityResult(null);
+      setCheckingDuplicateIdentity(false);
+      return;
+    }
+
+    let active = true;
+    setCheckingDuplicateIdentity(true);
+    const timer = window.setTimeout(() => {
+      void checkDuplicateIdentity(cleanId, firstName, surname, {
+        excludeAgentId: initialAgent?.agentId,
+        allAgents,
+      })
+        .then((res) => {
+          if (!active) return;
+          setDuplicateIdentityResult(res);
+          setCheckingDuplicateIdentity(false);
+        })
+        .catch(() => {
+          if (!active) return;
+          setCheckingDuplicateIdentity(false);
+        });
+    }, 300);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    idPassportNumber,
+    firstName,
+    surname,
+    initialAgent?.agentId,
+    allAgents,
+  ]);
 
   useEffect(() => {
     if (isEdit) return;
@@ -279,6 +467,26 @@ export function AgentFormModal({
     }
   };
 
+  const handleCountrySelectChange = (selected: string) => {
+    setCountryOfBirthSelect(selected);
+    if (selected === 'Other') {
+      setCountryCode('');
+    } else {
+      setOtherCountryOfBirth('');
+      setCountryCode(getDialCodeForCountry(selected));
+    }
+  };
+
+  const handleParsedAddress = (parsed: ParsedResidentialAddress) => {
+    setResidentialAddress(parsed.residentialAddress);
+    if (parsed.streetNumber) setStreetNumber(parsed.streetNumber);
+    if (parsed.streetName) setStreetName(parsed.streetName);
+    if (parsed.suburb) setSuburb(parsed.suburb);
+    if (parsed.townCity) setTownCity(parsed.townCity);
+    if (parsed.postalCode) setPostalCode(parsed.postalCode);
+    if (parsed.province) setProvince(normalizeProvinceOption(parsed.province));
+  };
+
   const handleUpload = async (
     slot: 'bank' | 'id' | 'photo',
     e: React.ChangeEvent<HTMLInputElement>,
@@ -286,39 +494,6 @@ export function AgentFormModal({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-
-    const normalizedName = file.name.trim().toLowerCase();
-    const otherSlots: { slot: string; label: string; name: string }[] = [
-      {
-        slot: 'bank',
-        label: 'Bank Statement',
-        name: bankFile?.fileName || '',
-      },
-      {
-        slot: 'id',
-        label: 'ID / Passport',
-        name: idFile?.fileName || initialAgent?.idDocName || '',
-      },
-      {
-        slot: 'photo',
-        label: 'Agent Face Picture',
-        name: photoFile?.fileName || initialAgent?.photoDocName || '',
-      },
-    ];
-
-    const duplicate = otherSlots.find(
-      (entry) =>
-        entry.slot !== slot &&
-        entry.name &&
-        entry.name.trim().toLowerCase() === normalizedName,
-    );
-
-    if (duplicate) {
-      const msg = `"${file.name}" has the same file name as your ${duplicate.label} upload. File names cannot be the same — please rename or upload the correct separate file.`;
-      setFileFlag(msg);
-      setError(msg);
-      return;
-    }
 
     setBusyUpload(slot);
     setFileFlag('');
@@ -351,17 +526,38 @@ export function AgentFormModal({
             cerebusAgentCode,
             geographicArea,
             cerebusTeamLeader,
+            momoAgent,
             firstName,
             middleNames,
             surname,
-            nationality,
+            informalName,
+            countryOfBirth: resolvedCountryOfBirth,
+            countryCode,
+            nationality: resolvedCountryOfBirth,
             idDocumentType,
+            passportExpiryDate:
+              idDocumentType !== 'National ID' ? passportExpiryDate : '',
             idPassportNumber,
+            dateOfBirth,
+            gender,
+            isDisabled,
+            disabilityType: isDisabled === 'Yes' ? disabilityType : '',
+            residentialAddress,
+            streetNumber,
+            streetName,
+            suburb,
+            townCity,
+            postalCode,
+            province,
             cellphoneNumber,
             whatsappNumber,
             email: emailAddress.trim() || initialAgent.email,
+            nextOfKinName,
+            nextOfKinContactNumber,
+            nextOfKinRelationship: resolvedNextOfKinRelationship,
             tShirtStyle,
             tShirtSize,
+            hatSize,
             yourComments,
             status,
             idFile,
@@ -392,21 +588,43 @@ export function AgentFormModal({
 
         const createdResult = await createAgentWithDocsAndLog(
           {
+            username: showUsernameField ? username.trim() : undefined,
             emailAddress,
             cerebusAgentCode,
             geographicArea,
             cerebusTeamLeader,
+            momoAgent,
             firstName,
             middleNames,
             surname,
-            nationality,
+            informalName,
+            countryOfBirth: resolvedCountryOfBirth,
+            countryCode,
+            nationality: resolvedCountryOfBirth,
             idDocumentType,
+            passportExpiryDate:
+              idDocumentType !== 'National ID' ? passportExpiryDate : '',
             idPassportNumber,
+            dateOfBirth,
+            gender,
+            isDisabled,
+            disabilityType: isDisabled === 'Yes' ? disabilityType : '',
+            residentialAddress,
+            streetNumber,
+            streetName,
+            suburb,
+            townCity,
+            postalCode,
+            province,
             cellphoneNumber,
             whatsappNumber,
             email: emailAddress,
+            nextOfKinName,
+            nextOfKinContactNumber,
+            nextOfKinRelationship: resolvedNextOfKinRelationship,
             tShirtStyle,
             tShirtSize,
+            hatSize,
             yourComments,
             bankNameAndCode,
             accountHolderName,
@@ -427,26 +645,23 @@ export function AgentFormModal({
             ? 'Your Cerebus agent profile has been registered and logged.'
             : `Added agent ${upperCode} and generated portal login credentials.`,
         );
-        if (onSubmitted) {
-          setShowFinalConfirm(false);
-          onSubmitted({
-            agentId: createdResult.agentId,
-            agentCode: upperCode,
-            fullName: computedFullName,
-            cycleMonth: activeCycle,
-            isLateAfterCutoff: false,
-            credentials: createdResult.credentials,
-          });
-          onClose?.();
-          return;
-        }
-        if (createdResult.credentials && !publicSignup && !selfSignup) {
+        if (createdResult.credentials) {
           setShowFinalConfirm(false);
           setCreatedReceipt({
             agentCode: upperCode,
             fullName: computedFullName,
             credentials: createdResult.credentials,
           });
+          if (onSubmitted) {
+            onSubmitted({
+              agentId: createdResult.agentId,
+              agentCode: upperCode,
+              fullName: computedFullName,
+              cycleMonth: activeCycle,
+              isLateAfterCutoff: false,
+              credentials: createdResult.credentials,
+            });
+          }
           return;
         }
       }
@@ -454,7 +669,9 @@ export function AgentFormModal({
       onClose?.();
     } catch (err) {
       setShowFinalConfirm(false);
-      setError(err instanceof Error ? err.message : 'Failed to save agent record.');
+      setError(
+        err instanceof Error ? err.message : 'Failed to save agent record.',
+      );
     } finally {
       setSubmitting(false);
     }
@@ -463,27 +680,25 @@ export function AgentFormModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setFileFlag('');
     setAttemptedSubmit(true);
 
-    if (!emailAddress.trim() || emailAddress.trim().length < 3 || !emailAddress.includes('@')) {
-      setError('Please enter a valid email address.');
-      return;
-    }
-
-    if (!cerebusAgentCode.trim()) {
-      setError('Please select a Cerebus agent code.');
-      return;
-    }
-
-    if (!/^[A-Za-z0-9\-_]{2,40}$/.test(cerebusAgentCode.trim())) {
-      setError(
-        'Cerebus agent code must be 2–40 characters using letters, numbers, hyphens, or underscores.',
-      );
-      return;
+    if (showUsernameField) {
+      const cleanUser = username.trim();
+      if (!cleanUser) {
+        setError('Please create a username to sign in.');
+        return;
+      }
+      if (!/^[a-zA-Z0-9._-]{3,32}$/.test(cleanUser)) {
+        setError(
+          'Username must be 3–32 characters using letters, numbers, dots, underscores, or hyphens (no spaces).',
+        );
+        return;
+      }
     }
 
     if (!geographicArea.trim()) {
-      setError('Please select a Location / Area.');
+      setError('Please select a Sales area.');
       return;
     }
 
@@ -492,29 +707,141 @@ export function AgentFormModal({
       return;
     }
 
-    if (!firstName.trim() || !surname.trim()) {
-      setError('Please enter both your first name and surname.');
+    const normalizedCode = cerebusAgentCode.trim().toUpperCase();
+    if (!normalizedCode) {
+      setError('Please select a Skhokho agent code.');
       return;
     }
 
-    if (!nationality.trim()) {
-      setError('Please enter your nationality.');
+    if (!/^[A-Za-z0-9\-_]{2,40}$/.test(normalizedCode)) {
+      setError(
+        'Skhokho agent code must be 2–40 characters using letters, numbers, hyphens, or underscores.',
+      );
+      return;
+    }
+
+    const initialCodeNormalized = (initialAgent?.cerebusAgentCode || '')
+      .trim()
+      .toUpperCase();
+    if (
+      assignedAgentCodesSet.has(normalizedCode) &&
+      (!isEdit || normalizedCode !== initialCodeNormalized)
+    ) {
+      setError(
+        `Skhokho agent code ${normalizedCode} is already assigned. Please select an available agent code.`,
+      );
+      return;
+    }
+
+    if (
+      !photoFile &&
+      (!isEdit || (!initialAgent?.photoDocId && !initialAgent?.photoThumbUrl))
+    ) {
+      const msg =
+        'Agent fact picture is required. Please upload a clear headshot photo.';
+      setFileFlag(msg);
+      setError(msg);
+      return;
+    }
+
+    if (!firstName.trim() || !surname.trim()) {
+      setError(
+        'Please enter both your first name and surname as per your ID document.',
+      );
+      return;
+    }
+
+    if (!resolvedCountryOfBirth) {
+      setError('Please select or enter your Country of birth.');
+      return;
+    }
+
+    if (!countryCode.trim()) {
+      setError('Please enter your Country code.');
+      return;
+    }
+
+    if (idDocumentType !== 'National ID' && !passportExpiryDate.trim()) {
+      setError('Please enter your ID document expire date.');
       return;
     }
 
     if (idPassportNumber.trim().length < 3) {
-      setError('ID/Passport number must be at least 3 characters.');
+      setError('ID document number must be at least 3 characters.');
       return;
     }
 
-    if (cellphoneNumber.replace(/\s+/g, '').length < 5) {
-      setError('Cellphone number must be at least 5 characters.');
+    if (!dateOfBirth.trim()) {
+      setError('Please enter your Date of birth.');
+      return;
+    }
+
+    if (isDisabled === 'Yes' && !disabilityType.trim()) {
+      setError('Please describe the disability type.');
+      return;
+    }
+
+    if (
+      !residentialAddress.trim() ||
+      !streetName.trim() ||
+      !suburb.trim() ||
+      !townCity.trim() ||
+      !postalCode.trim() ||
+      !province.trim()
+    ) {
+      setError(
+        'Please complete all required residential address fields (address, street name, suburb, town/city, postal code, and province).',
+      );
+      return;
+    }
+
+    if (
+      !emailAddress.trim() ||
+      emailAddress.trim().length < 3 ||
+      !emailAddress.includes('@')
+    ) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+
+    if (!isPhoneNumberOver100M(cellphoneNumber)) {
+      setError(
+        'Please enter a valid Cellphone number greater than 100 000 000 with no spaces (e.g. 0821234567 or 27821234567).',
+      );
+      return;
+    }
+
+    if (whatsappNumber.trim() && !isPhoneNumberOver100M(whatsappNumber)) {
+      setError(
+        'Please enter a valid WhatsApp number greater than 100 000 000 with no spaces (e.g. 0821234567 or 27821234567).',
+      );
+      return;
+    }
+
+    if (!nextOfKinName.trim()) {
+      setError('Please enter your Next of kin name.');
+      return;
+    }
+
+    if (!isPhoneNumberOver100M(nextOfKinContactNumber)) {
+      setError(
+        'Please enter a valid Next of Kin contact number greater than 100 000 000 with no spaces.',
+      );
+      return;
+    }
+
+    if (!resolvedNextOfKinRelationship) {
+      setError('Please select or specify your Next of Kin relationship.');
       return;
     }
 
     if (!isEdit) {
+      if (missingOtherBankFields) {
+        setError('Please enter both the custom bank name and branch code.');
+        return;
+      }
       if (bankNameAndCode.trim().length < 2) {
-        setError('Bank name and code must be at least 2 characters.');
+        setError('Please select a bank name and branch code.');
         return;
       }
       if (accountHolderName.trim().length < 2) {
@@ -562,17 +889,27 @@ export function AgentFormModal({
       return;
     }
 
-    const uploadedNames = [
-      photoFile?.fileName.trim().toLowerCase(),
-      bankFile?.fileName.trim().toLowerCase(),
-      idFile?.fileName.trim().toLowerCase(),
-    ].filter(Boolean) as string[];
-    if (new Set(uploadedNames).size !== uploadedNames.length) {
-      const msg =
-        'Uploaded file names cannot be the same. Please upload distinct files for face picture, bank statement, and ID/passport.';
-      setFileFlag(msg);
-      setError(msg);
-      return;
+    setCheckingDuplicateIdentity(true);
+    try {
+      const dupId = await checkDuplicateIdentity(
+        idPassportNumber,
+        firstName,
+        surname,
+        {
+          excludeAgentId: initialAgent?.agentId,
+          allAgents,
+        },
+      );
+      setDuplicateIdentityResult(dupId);
+      if (dupId.isDuplicate) {
+        setError(
+          dupId.reason ||
+            'Duplicate signup blocked: an agent with this ID/passport number, first name, and surname is already registered.',
+        );
+        return;
+      }
+    } finally {
+      setCheckingDuplicateIdentity(false);
     }
 
     if (!isEdit) {
@@ -614,20 +951,165 @@ export function AgentFormModal({
   const formContent = (
     <form
       onSubmit={handleSubmit}
-      className={`p-6 space-y-6 ${
+      className={`p-6 space-y-7 ${
         isInlineSignup ? '' : 'flex-1 overflow-y-auto'
       }`}
     >
-      {/* Section 1: Identity & Cerebus Assignment */}
+      {/* 01 Cerebus assignment */}
       <section className="space-y-4">
         <div className="border-b border-slate-200 pb-2">
           <h3 className="text-sm font-semibold text-slate-900">
-            01. Cerebus Assignment & Personal Identity
+            01. Cerebus assignment
+          </h3>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {showUsernameField && (
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Username <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                maxLength={32}
+                value={username}
+                onChange={(e) =>
+                  setUsername(e.target.value.replace(/[\s@]+/g, ''))
+                }
+                placeholder="Create a username to sign in"
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit &&
+                  !/^[a-zA-Z0-9._-]{3,32}$/.test(username.trim())
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Sales area <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              value={geographicArea}
+              onChange={(e) => setGeographicArea(e.target.value)}
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !geographicArea.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            >
+              <option value="" disabled>
+                Select the area in which you work.
+              </option>
+              {SALES_AREA_OPTIONS.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+              {geographicArea &&
+                !SALES_AREA_OPTIONS.includes(geographicArea) && (
+                  <option value={geographicArea}>{geographicArea}</option>
+                )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Cerebus team leader <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              disabled={!canEditAdminFields}
+              value={cerebusTeamLeader}
+              onChange={(e) => setCerebusTeamLeader(e.target.value)}
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !cerebusTeamLeader.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            >
+              <option value="" disabled>
+                Select team leader
+              </option>
+              {OFFICIAL_TEAM_LEADERS.map((tl) => (
+                <option key={tl} value={tl}>
+                  {tl}
+                </option>
+              ))}
+              {cerebusTeamLeader &&
+                !(OFFICIAL_TEAM_LEADERS as readonly string[]).includes(
+                  cerebusTeamLeader,
+                ) && (
+                  <option value={cerebusTeamLeader}>
+                    {cerebusTeamLeader}
+                  </option>
+                )}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Skhokho agent code <span className="text-red-600">*</span>
+            </label>
+            <SearchableSelect
+              value={cerebusAgentCode}
+              options={allAgentCodeOptions}
+              disabledOptions={assignedAgentCodesSet}
+              disabledBadgeText="assigned"
+              onChange={(code) => setCerebusAgentCode(code)}
+              placeholder="Select Skhokho agent code"
+              searchPlaceholder="Search agent code (e.g. CCF047, KZN)..."
+              emptyMessage="No agent codes match your search"
+              disabled={!canEditAdminFields}
+              invalid={attemptedSubmit && !cerebusAgentCode.trim()}
+              mono
+              uppercase
+              ariaLabel="Skhokho agent code"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Would you like to be a MoMo agent? <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              value={momoAgent}
+              onChange={(e) => setMomoAgent(e.target.value as YesNo)}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {YES_NO_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </section>
+
+      {/* 02 Personal identity */}
+      <section className="space-y-4">
+        <div className="border-b border-slate-200 pb-2">
+          <h3 className="text-sm font-semibold text-slate-900">
+            02. Personal identity
           </h3>
         </div>
 
         {/* Agent Face Picture Upload */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-slate-200 bg-slate-50/70">
+        <div
+          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border ${
+            attemptedSubmit &&
+            !photoFile &&
+            (!isEdit || (!initialAgent?.photoDocId && !initialAgent?.photoThumbUrl))
+              ? 'border-red-400 bg-red-50/50'
+              : 'border-slate-200 bg-slate-50/70'
+          }`}
+        >
           <div className="flex items-center gap-4 min-w-0">
             {photoPreviewSrc ? (
               <button
@@ -636,7 +1118,7 @@ export function AgentFormModal({
                   setExpandedPhoto({
                     title:
                       getAgentFullName({ firstName, middleNames, surname }) ||
-                      'Agent Face Picture',
+                      'Agent fact picture',
                     subtitle:
                       photoFile?.fileName || initialAgent?.photoDocName || '',
                     inlineUrl: photoFile?.dataUrl,
@@ -662,8 +1144,7 @@ export function AgentFormModal({
             )}
             <div className="min-w-0 space-y-0.5">
               <p className="text-xs font-semibold text-slate-900">
-                Agent Face Picture{' '}
-                <span className="text-slate-400 font-normal">(Optional)</span>
+                Agent fact picture <span className="text-red-600">*</span>
               </p>
               <p className="text-xs text-slate-500 truncate">
                 {busyUpload === 'photo'
@@ -672,7 +1153,7 @@ export function AgentFormModal({
                     ? photoFile.fileName
                     : initialAgent?.photoDocName
                       ? `Current: ${initialAgent.photoDocName}`
-                      : 'Upload a clear headshot photo (PNG, JPG, WebP)'}
+                      : 'Required · Upload a clear headshot photo (PNG, JPG, WebP)'}
               </p>
             </div>
           </div>
@@ -692,103 +1173,11 @@ export function AgentFormModal({
             />
           </label>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              {publicSignup ? 'Email Address' : 'Email Address (Login)'}
-            </label>
-            <input
-              type="email"
-              required
-              disabled={!canEditAdminFields || (selfSignup && !publicSignup)}
-              maxLength={FIELD_LIMITS.email}
-              value={emailAddress}
-              onChange={(e) => setEmailAddress(e.target.value.replace(/\s+/g, ''))}
-              placeholder="agent@cerebus.example"
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-            {selfSignup && !publicSignup && (
-              <p className="text-[11px] text-slate-500 mt-1">
-                Verified via Google sign-in
-              </p>
-            )}
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Cerebus agent code
-            </label>
-            <SearchableSelect
-              value={cerebusAgentCode}
-              options={availableAgentCodes}
-              onChange={(code) => setCerebusAgentCode(code)}
-              placeholder="Select Agent Code"
-              searchPlaceholder="Search agent code (e.g. CCF047, KZN)..."
-              emptyMessage="No available agent codes match your search"
-              disabled={!canEditAdminFields}
-              invalid={attemptedSubmit && !cerebusAgentCode.trim()}
-              mono
-              uppercase
-              ariaLabel="Cerebus agent code"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Location / Area
-            </label>
-            <select
-              required
-              value={geographicArea}
-              onChange={(e) => setGeographicArea(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="" disabled>
-                Select Location / Area (KZN / GAU)
-              </option>
-              {GEOGRAPHIC_AREAS.map((area) => (
-                <option key={area} value={area}>
-                  {area}
-                </option>
-              ))}
-              {geographicArea &&
-                !(GEOGRAPHIC_AREAS as readonly string[]).includes(
-                  geographicArea,
-                ) && (
-                  <option value={geographicArea}>{geographicArea}</option>
-                )}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              Cerebus team leader
-            </label>
-            <select
-              required
-              disabled={!canEditAdminFields}
-              value={cerebusTeamLeader}
-              onChange={(e) => setCerebusTeamLeader(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              <option value="" disabled>
-                Select Team Leader
-              </option>
-              {OFFICIAL_TEAM_LEADERS.map((tl) => (
-                <option key={tl} value={tl}>
-                  {tl}
-                </option>
-              ))}
-              {cerebusTeamLeader &&
-                !(OFFICIAL_TEAM_LEADERS as readonly string[]).includes(
-                  cerebusTeamLeader,
-                ) && (
-                  <option value={cerebusTeamLeader}>
-                    {cerebusTeamLeader}
-                  </option>
-                )}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              First name
+              First name <span className="text-red-600">*</span>
             </label>
             <input
               type="text"
@@ -796,9 +1185,15 @@ export function AgentFormModal({
               maxLength={FIELD_LIMITS.firstName}
               value={firstName}
               onChange={(e) => setFirstName(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="As per your ID document"
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !firstName.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
             />
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
               Middle names
@@ -808,13 +1203,14 @@ export function AgentFormModal({
               maxLength={FIELD_LIMITS.middleNames}
               value={middleNames}
               onChange={(e) => setMiddleNames(e.target.value)}
-              placeholder="Optional"
+              placeholder="As per your ID document (or leave blank)"
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Surname
+              Surname <span className="text-red-600">*</span>
             </label>
             <input
               type="text"
@@ -822,31 +1218,96 @@ export function AgentFormModal({
               maxLength={FIELD_LIMITS.surname}
               value={surname}
               onChange={(e) => setSurname(e.target.value)}
+              placeholder="As per your ID document"
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !surname.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Informal name
+            </label>
+            <input
+              type="text"
+              maxLength={FIELD_LIMITS.informalName}
+              value={informalName}
+              onChange={(e) => setInformalName(e.target.value)}
+              placeholder="What we should call you"
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Nationality
+              Country of birth <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              value={countryOfBirthSelect}
+              onChange={(e) => handleCountrySelectChange(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {COUNTRY_OF_BIRTH_PRESETS.map((c) => (
+                <option key={c.country} value={c.country}>
+                  {c.country}
+                </option>
+              ))}
+              <option value="Other">Other</option>
+            </select>
+            {countryOfBirthSelect === 'Other' && (
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.countryOfBirth}
+                value={otherCountryOfBirth}
+                onChange={(e) => setOtherCountryOfBirth(e.target.value)}
+                placeholder="Enter country of birth"
+                className={`mt-2 w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !otherCountryOfBirth.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Country code <span className="text-red-600">*</span>
             </label>
             <input
               type="text"
               required
-              maxLength={FIELD_LIMITS.nationality}
-              value={nationality}
-              onChange={(e) => setNationality(e.target.value)}
-              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              maxLength={FIELD_LIMITS.countryCode}
+              value={countryCode}
+              onChange={(e) => setCountryCode(e.target.value)}
+              placeholder="e.g. +27"
+              className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !countryCode.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
             />
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              ID document type
+              ID document type <span className="text-red-600">*</span>
             </label>
             <select
+              required
               value={idDocumentType}
-              onChange={(e) =>
-                setIdDocumentType(e.target.value as IdDocumentType)
-              }
+              onChange={(e) => {
+                const nextType = e.target.value as IdDocumentType;
+                setIdDocumentType(nextType);
+                if (nextType === 'National ID') {
+                  setPassportExpiryDate('');
+                }
+              }}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             >
               {ID_DOCUMENT_TYPES.map((t) => (
@@ -856,9 +1317,33 @@ export function AgentFormModal({
               ))}
             </select>
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              ID/Passport number
+              ID document expire date
+              {idDocumentType !== 'National ID' && (
+                <span className="text-red-600"> *</span>
+              )}
+            </label>
+            <input
+              type="date"
+              required={idDocumentType !== 'National ID'}
+              disabled={idDocumentType === 'National ID'}
+              value={passportExpiryDate}
+              onChange={(e) => setPassportExpiryDate(e.target.value)}
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit &&
+                idDocumentType !== 'National ID' &&
+                !passportExpiryDate.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              ID document number <span className="text-red-600">*</span>
             </label>
             <input
               type="text"
@@ -867,51 +1352,326 @@ export function AgentFormModal({
               maxLength={FIELD_LIMITS.idPassportNumber}
               value={idPassportNumber}
               onChange={(e) => setIdPassportNumber(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-lg bg-white focus:outline-none focus:ring-2 ${
+                duplicateIdentityResult?.isDuplicate ||
+                (attemptedSubmit && idPassportNumber.trim().length < 3)
+                  ? 'border-red-400 focus:ring-red-500'
+                  : 'border-slate-200 focus:ring-blue-600'
+              }`}
             />
+          </div>
+
+          {duplicateIdentityResult?.isDuplicate && (
+            <div
+              role="alert"
+              className="sm:col-span-2 lg:col-span-3 flex items-start gap-2.5 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-800"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold">Duplicate profile detected:</span>{' '}
+                {duplicateIdentityResult.reason}
+              </div>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Date of birth <span className="text-red-600">*</span>
+            </label>
+            <input
+              type="date"
+              required
+              value={dateOfBirth}
+              onChange={(e) => setDateOfBirth(e.target.value)}
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !dateOfBirth.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Gender <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              value={gender}
+              onChange={(e) => setGender(e.target.value as GenderOption)}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {GENDER_OPTIONS.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Disabled <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
+              value={isDisabled}
+              onChange={(e) => {
+                const next = e.target.value as YesNo;
+                setIsDisabled(next);
+                if (next !== 'Yes') {
+                  setDisabilityType('');
+                }
+              }}
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {YES_NO_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-3">
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Disability type
+              {isDisabled === 'Yes' && (
+                <span className="text-red-600"> *</span>
+              )}
+            </label>
+            <input
+              type="text"
+              required={isDisabled === 'Yes'}
+              disabled={isDisabled !== 'Yes'}
+              maxLength={FIELD_LIMITS.disabilityType}
+              value={disabilityType}
+              onChange={(e) => setDisabilityType(e.target.value)}
+              placeholder={
+                isDisabled === 'Yes'
+                  ? 'Describe disability...'
+                  : 'Enabled only when Disabled is set to Yes'
+              }
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit &&
+                isDisabled === 'Yes' &&
+                !disabilityType.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+        </div>
+
+        {/* Residential Address Search + Separated Fields */}
+        <div className="pt-2 space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Residential address <span className="text-red-600">*</span>
+            </label>
+            <ResidentialAddressAutocomplete
+              required
+              invalid={attemptedSubmit && !residentialAddress.trim()}
+              value={residentialAddress}
+              onChange={setResidentialAddress}
+              onAddressParsed={handleParsedAddress}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Street number
+              </label>
+              <input
+                type="text"
+                maxLength={FIELD_LIMITS.streetNumber}
+                value={streetNumber}
+                onChange={(e) => setStreetNumber(e.target.value)}
+                placeholder="e.g. 42 (or leave blank)"
+                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Street name <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.streetName}
+                value={streetName}
+                onChange={(e) => setStreetName(e.target.value)}
+                placeholder="e.g. Nelson Mandela Drive"
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !streetName.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Suburb <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.suburb}
+                value={suburb}
+                onChange={(e) => setSuburb(e.target.value)}
+                placeholder="e.g. Sandton"
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !suburb.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Town/city <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.townCity}
+                value={townCity}
+                onChange={(e) => setTownCity(e.target.value)}
+                placeholder="e.g. Johannesburg"
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !townCity.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Postal code <span className="text-red-600">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.postalCode}
+                value={postalCode}
+                onChange={(e) => setPostalCode(e.target.value)}
+                placeholder="e.g. 2196"
+                className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !postalCode.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Province <span className="text-red-600">*</span>
+              </label>
+              <select
+                required
+                value={province}
+                onChange={(e) => setProvince(e.target.value)}
+                className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !province.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              >
+                <option value="" disabled>
+                  Select province
+                </option>
+                {PROVINCE_OPTIONS.map((prov) => (
+                  <option key={prov} value={prov}>
+                    {prov}
+                  </option>
+                ))}
+                {province && !PROVINCE_OPTIONS.includes(province) && (
+                  <option value={province}>{province}</option>
+                )}
+              </select>
+            </div>
           </div>
         </div>
       </section>
 
-      {/* Section 2: Contact, Uniform & Comments */}
+      {/* 03 Contact channels */}
       <section className="space-y-4">
         <div className="border-b border-slate-200 pb-2">
           <h3 className="text-sm font-semibold text-slate-900">
-            02. Contact Channels, T-Shirt Kit & Comments
+            03. Contact channels
           </h3>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Cellphone number
+              {publicSignup ? 'Email' : 'Email (Login)'}{' '}
+              <span className="text-red-600">*</span>
+            </label>
+            <input
+              type="email"
+              required
+              disabled={!canEditAdminFields || (selfSignup && !publicSignup)}
+              maxLength={FIELD_LIMITS.email}
+              value={emailAddress}
+              onChange={(e) =>
+                setEmailAddress(e.target.value.replace(/\s+/g, ''))
+              }
+              placeholder="agent@cerebus.example"
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !emailAddress.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+            {selfSignup && !publicSignup && (
+              <p className="text-[11px] text-slate-500 mt-1">
+                Verified via Google sign-in
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Cellphone number <span className="text-red-600">*</span>
             </label>
             <input
               type="tel"
               required
-              minLength={5}
+              minLength={9}
               maxLength={FIELD_LIMITS.phone}
               pattern="^\S+$"
-              title="Enter cellphone number without spaces (e.g. 27820000000)"
+              title="Enter cellphone number (> 100 000 000) without spaces"
               value={cellphoneNumber}
               onChange={(e) =>
                 setCellphoneNumber(e.target.value.replace(/\s+/g, ''))
               }
               placeholder="27820000000"
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !isPhoneNumberOver100M(cellphoneNumber)
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              No spaces (e.g. 27820000000)
+              No spaces
             </p>
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Whatsapp number
+              WhatsApp number
             </label>
             <input
               type="tel"
               maxLength={FIELD_LIMITS.phone}
               pattern="^\S*$"
-              title="Enter WhatsApp number without spaces (e.g. 27820000000)"
+              title="Enter WhatsApp number (> 100 000 000) without spaces"
               value={whatsappNumber}
               onChange={(e) =>
                 setWhatsappNumber(e.target.value.replace(/\s+/g, ''))
@@ -920,14 +1680,124 @@ export function AgentFormModal({
               className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
             <p className="text-[11px] text-slate-500 mt-1">
-              No spaces (e.g. 27820000000)
+              No spaces
             </p>
           </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              T-shirt style
+              Next of kin name <span className="text-red-600">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={FIELD_LIMITS.nextOfKinName}
+              value={nextOfKinName}
+              onChange={(e) => setNextOfKinName(e.target.value)}
+              placeholder="Full name of who we call to assist you"
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !nextOfKinName.trim()
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Next of Kin contact number <span className="text-red-600">*</span>
+            </label>
+            <input
+              type="tel"
+              required
+              minLength={9}
+              maxLength={FIELD_LIMITS.phone}
+              pattern="^\S+$"
+              title="Enter contact number (> 100 000 000) without spaces"
+              value={nextOfKinContactNumber}
+              onChange={(e) =>
+                setNextOfKinContactNumber(e.target.value.replace(/\s+/g, ''))
+              }
+              placeholder="27820000000"
+              className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !isPhoneNumberOver100M(nextOfKinContactNumber)
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Next of Kin relationship to you <span className="text-red-600">*</span>
             </label>
             <select
+              required
+              value={nextOfKinRelSelect}
+              onChange={(e) => {
+                const next = e.target.value;
+                setNextOfKinRelSelect(next);
+                if (next !== 'Other') setOtherNextOfKinRel('');
+              }}
+              className={`w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                attemptedSubmit && !nextOfKinRelSelect
+                  ? 'border-red-400'
+                  : 'border-slate-200'
+              }`}
+            >
+              <option value="">Select relationship</option>
+              {NEXT_OF_KIN_RELATIONSHIPS.map((rel) => (
+                <option key={rel} value={rel}>
+                  {rel}
+                </option>
+              ))}
+              <option value="Other">Other</option>
+            </select>
+            {nextOfKinRelSelect === 'Other' && (
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.nextOfKinRelationship}
+                value={otherNextOfKinRel}
+                onChange={(e) => setOtherNextOfKinRel(e.target.value)}
+                placeholder="Specify relationship"
+                className={`mt-2 w-full px-3 py-2 text-sm border rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600 ${
+                  attemptedSubmit && !otherNextOfKinRel.trim()
+                    ? 'border-red-400'
+                    : 'border-slate-200'
+                }`}
+              />
+            )}
+          </div>
+
+          <div className="sm:col-span-2 lg:col-span-3">
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Your comments
+            </label>
+            <textarea
+              rows={2}
+              maxLength={FIELD_LIMITS.yourComments}
+              value={yourComments}
+              onChange={(e) => setYourComments(e.target.value)}
+              placeholder="Optional notes or details that we should be made aware of…"
+              className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 04 Kit */}
+      <section className="space-y-4">
+        <div className="border-b border-slate-200 pb-2">
+          <h3 className="text-sm font-semibold text-slate-900">04. Kit</h3>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              T-shirt style <span className="text-red-600">*</span>
+            </label>
+            <select
+              required
               value={tShirtStyle}
               onChange={(e) => setTShirtStyle(e.target.value as TShirtStyle)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -941,9 +1811,10 @@ export function AgentFormModal({
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              T-shirt size
+              T-shirt size <span className="text-red-600">*</span>
             </label>
             <select
+              required
               value={tShirtSize}
               onChange={(e) => setTShirtSize(e.target.value as TShirtSize)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -955,49 +1826,46 @@ export function AgentFormModal({
               ))}
             </select>
           </div>
-          <div className="sm:col-span-2">
+          <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Your comments
+              Hat size <span className="text-red-600">*</span>
             </label>
-            <textarea
-              rows={2}
-              maxLength={FIELD_LIMITS.yourComments}
-              value={yourComments}
-              onChange={(e) => setYourComments(e.target.value)}
-              placeholder="Optional notes regarding uniform delivery, availability, or payout instructions..."
+            <select
+              required
+              value={hatSize}
+              onChange={(e) => setHatSize(e.target.value as HatSize)}
               className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            >
+              {HAT_SIZES.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </section>
 
-      {/* Section 3: Banking Details (only on initial creation — banking updates go through Monthly Confirm flow for audit integrity) */}
+      {/* 05 Payout banking details */}
       {!isEdit && (
         <section className="space-y-4">
           <div className="border-b border-slate-200 pb-2">
             <h3 className="text-sm font-semibold text-slate-900">
-              03. Payout Banking Details
+              05. Payout banking details
             </h3>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Bank name and code
-              </label>
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={FIELD_LIMITS.bankNameAndCode}
+            <div className="sm:col-span-2">
+              <BankSelectInput
                 value={bankNameAndCode}
-                onChange={(e) => setBankNameAndCode(e.target.value)}
-                placeholder="FNB · 250655"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                onChange={setBankNameAndCode}
+                onOtherValidityChange={setMissingOtherBankFields}
               />
             </div>
+
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Account holder name
+                Account holder name <span className="text-red-600">*</span>
               </label>
               <input
                 type="text"
@@ -1006,15 +1874,16 @@ export function AgentFormModal({
                 maxLength={FIELD_LIMITS.accountHolderName}
                 value={accountHolderName}
                 onChange={(e) => setAccountHolderName(e.target.value)}
-                placeholder="As registered on bank statement"
+                placeholder="As per your bank statement"
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Account type
+                Account type <span className="text-red-600">*</span>
               </label>
               <select
+                required
                 value={accountType}
                 onChange={(e) => setAccountType(e.target.value as AccountType)}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -1026,9 +1895,9 @@ export function AgentFormModal({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Account number
+                Account number <span className="text-red-600">*</span>
               </label>
               <input
                 type="text"
@@ -1080,13 +1949,11 @@ export function AgentFormModal({
         </section>
       )}
 
-      {/* Section 4: Compliance Document Uploads */}
+      {/* 06 Compliance documents */}
       <section className="space-y-4">
         <div className="border-b border-slate-200 pb-2 flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-slate-900">
-            {isEdit
-              ? '03. Update Compliance Documents'
-              : '04. Compliance Documentation'}
+            06. Compliance documents
           </h3>
           <span className="text-xs font-medium text-red-700">
             All document uploads are required *
@@ -1198,6 +2065,8 @@ export function AgentFormModal({
           disabled={
             submitting ||
             busyUpload !== null ||
+            checkingDuplicateIdentity ||
+            Boolean(duplicateIdentityResult?.isDuplicate) ||
             (!isEdit &&
               (checkingDuplicateBank || Boolean(duplicateBankResult?.isDuplicate)))
           }
@@ -1221,13 +2090,16 @@ export function AgentFormModal({
   const finalConfirmDialog = requiresTermsAcceptance ? (
     <FinalConfirmationModal
       open={showFinalConfirm}
-      title="Final Confirmation & Terms of Conditions"
-      subtitle="Review the selected agent code, selected team lead, and banking details before accepting the Terms & Conditions."
+      title="Final Confirmation, Terms & Conditions"
+      subtitle="Please review your selected agent code, personal identity, team lead, and banking details before accepting the Terms & Conditions."
       agentCode={cerebusAgentCode.trim().toUpperCase()}
       agentName={
         getAgentFullName({ firstName, middleNames, surname }) ||
         emailAddress.trim()
       }
+      idDocumentType={idDocumentType}
+      idPassportNumber={idPassportNumber}
+      countryOfBirth={resolvedCountryOfBirth}
       teamLeader={cerebusTeamLeader}
       geographicArea={geographicArea}
       banking={{
@@ -1256,7 +2128,7 @@ export function AgentFormModal({
               Cerebus Agent Onboarding Form
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Complete your personal details, uniform sizing, payout banking account, and compliance documents.
+              Complete your Cerebus assignment, personal identity, contact channels, uniform kit, payout banking account, and compliance documents.
             </p>
           </div>
           {formContent}
@@ -1290,7 +2162,13 @@ export function AgentFormModal({
             {onClose && (
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  if (publicSignup || selfSignup) {
+                    window.location.href = window.location.origin;
+                  } else {
+                    onClose();
+                  }
+                }}
                 aria-label="Close modal"
                 className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
               >
@@ -1305,8 +2183,8 @@ export function AgentFormModal({
                 <div className="flex items-start gap-2">
                   <KeyRound className="w-4 h-4 text-blue-400 mt-0.5 shrink-0" />
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Share this one-time <span className="text-white font-medium">User Login</span> and{' '}
-                    <span className="text-white font-medium">Temporary Password</span> with the agent so they can sign in later.
+                    Save your <span className="text-white font-medium">User Login</span> and{' '}
+                    <span className="text-white font-medium">Temporary Password</span> now to log into your agent portal later.
                   </p>
                 </div>
                 <button
@@ -1391,7 +2269,13 @@ export function AgentFormModal({
             <div className="flex justify-end">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  if (publicSignup || selfSignup) {
+                    window.location.href = window.location.origin;
+                  } else {
+                    onClose?.();
+                  }
+                }}
                 className="px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer"
               >
                 Done

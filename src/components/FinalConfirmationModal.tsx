@@ -20,6 +20,9 @@ interface FinalConfirmationModalProps {
   subtitle?: string;
   agentCode: string;
   agentName?: string;
+  idDocumentType?: string;
+  idPassportNumber?: string;
+  countryOfBirth?: string;
   teamLeader: string;
   geographicArea?: string;
   banking: FinalConfirmationBanking;
@@ -31,10 +34,13 @@ interface FinalConfirmationModalProps {
 
 export function FinalConfirmationModal({
   open,
-  title = 'Final Confirmation & Terms of Conditions',
-  subtitle = 'Please review your selected agent code, team leader, and banking details before accepting the Terms & Conditions.',
+  title = 'Final Confirmation, Terms & Conditions',
+  subtitle = 'Please review your selected agent code, personal identity, team lead, and banking details before accepting the Terms & Conditions.',
   agentCode,
   agentName,
+  idDocumentType,
+  idPassportNumber,
+  countryOfBirth,
   teamLeader,
   geographicArea,
   banking,
@@ -44,14 +50,24 @@ export function FinalConfirmationModal({
   onConfirm,
 }: FinalConfirmationModalProps) {
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [tickWarningOpen, setTickWarningOpen] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTermsAccepted(false);
+      setTickWarningOpen(false);
     }
   }, [open]);
 
   if (!open) return null;
+
+  const handleSubmitClick = () => {
+    if (!termsAccepted) {
+      setTickWarningOpen(true);
+      return;
+    }
+    onConfirm();
+  };
 
   return (
     <div
@@ -107,6 +123,16 @@ export function FinalConfirmationModal({
                   {teamLeader || '—'}
                 </span>
               </div>
+              {geographicArea && (
+                <div>
+                  <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 block">
+                    Sales Area
+                  </span>
+                  <span className="font-medium text-slate-900">
+                    {geographicArea}
+                  </span>
+                </div>
+              )}
               {agentName && (
                 <div>
                   <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 block">
@@ -115,16 +141,28 @@ export function FinalConfirmationModal({
                   <span className="font-medium text-slate-900">{agentName}</span>
                 </div>
               )}
-              {geographicArea && (
+            </div>
+
+            <div className="pt-3.5 border-t border-slate-200 space-y-2.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 block">
+                Personal Identity Information
+              </span>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                 <div>
-                  <span className="text-[11px] font-medium uppercase tracking-wider text-slate-500 block">
-                    Location / Area
-                  </span>
-                  <span className="font-medium text-slate-900">
-                    {geographicArea}
-                  </span>
+                  <dt className="text-xs text-slate-500">
+                    {idDocumentType ? `${idDocumentType} Number` : 'ID Number'}
+                  </dt>
+                  <dd className="font-mono tabular-nums font-medium text-slate-900">
+                    {idPassportNumber || '—'}
+                  </dd>
                 </div>
-              )}
+                <div>
+                  <dt className="text-xs text-slate-500">Country of Birth</dt>
+                  <dd className="font-medium text-slate-900">
+                    {countryOfBirth || '—'}
+                  </dd>
+                </div>
+              </dl>
             </div>
 
             <div className="pt-3.5 border-t border-slate-200 space-y-2.5">
@@ -172,11 +210,11 @@ export function FinalConfirmationModal({
             <div className="text-xs text-slate-600 space-y-2 leading-relaxed max-h-36 overflow-y-auto pr-1">
               <p>
                 1. <strong className="text-slate-800">Accuracy Attestation:</strong>{' '}
-                I confirm that the selected Cerebus Agent Code, assigned Team Lead, personal identity information, and payout banking details listed above are true, complete, and accurate.
+                I confirm that the selected Cerebus agent code, assigned team lead, personal identity information, and payout banking details listed above are true, complete, and accurate.
               </p>
               <p>
-                2. <strong className="text-slate-800">Authorized Payout Account:</strong>{' '}
-                I authorize Cerebus Cyber Forensics to record and use the banking details shown above for payout settlement, and acknowledge that incorrect or duplicate bank details may delay disbursement or require verification review.
+                2. <strong className="text-slate-800">Authorised Payout Account:</strong>{' '}
+                I authorise Cerebus Cyber Forensics to record and use the banking details shown above for payout settlement, and acknowledge that incorrect or duplicate bank details may delay disbursement or require verification review.
               </p>
               <p>
                 3. <strong className="text-slate-800">Compliance & Audit Record:</strong>{' '}
@@ -195,11 +233,14 @@ export function FinalConfirmationModal({
                 type="checkbox"
                 checked={termsAccepted}
                 disabled={submitting}
-                onChange={(e) => setTermsAccepted(e.target.checked)}
+                onChange={(e) => {
+                  setTermsAccepted(e.target.checked);
+                  if (e.target.checked) setTickWarningOpen(false);
+                }}
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0812B8] focus:ring-blue-600 cursor-pointer shrink-0"
               />
               <span className="text-xs font-medium text-slate-900 leading-snug">
-                I have reviewed my selected agent code, banking details, and selected team lead, and I accept the Terms & Conditions.
+                I have reviewed my selected agent code, ID details, banking details, and selected team lead, and I accept the Terms & Conditions.
               </span>
             </label>
 
@@ -207,7 +248,7 @@ export function FinalConfirmationModal({
               <div className="flex items-center gap-1.5 text-[11px] text-amber-800">
                 <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                 <span>
-                  Please tick the checkbox above to accept the Terms & Conditions before finalizing.
+                  Please tick the checkbox above to accept the Terms & Conditions before submitting .
                 </span>
               </div>
             )}
@@ -225,8 +266,8 @@ export function FinalConfirmationModal({
           </button>
           <button
             type="button"
-            disabled={!termsAccepted || submitting}
-            onClick={onConfirm}
+            disabled={submitting}
+            onClick={handleSubmitClick}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             {submitting ? (
@@ -238,6 +279,44 @@ export function FinalConfirmationModal({
           </button>
         </div>
       </div>
+
+      {/* Popup when user clicks submit without ticking checkbox */}
+      {tickWarningOpen && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="terms-tick-warning-title"
+          className="fixed inset-0 z-[70] bg-slate-900/55 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-sm p-5 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-full bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="terms-tick-warning-title"
+                  className="text-sm font-semibold text-slate-900"
+                >
+                  Action Required
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Please tick checkbox to accept the terms
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setTickWarningOpen(false)}
+                className="px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

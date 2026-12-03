@@ -410,29 +410,37 @@ export function AgentDossierDrawer({
             <div className="space-y-6">
               <div>
                 <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
-                  Identity & Territory
+                  01 · Cerebus Assignment
                 </h3>
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm border-t border-slate-100 pt-3">
                   <div>
-                    <dt className="text-xs text-slate-500">Email Address</dt>
-                    <dd className="text-slate-900 font-medium break-all">
-                      {agent.emailAddress}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Cerebus agent code</dt>
-                    <dd className="font-mono tabular-nums text-slate-900 font-medium">
-                      {agent.cerebusAgentCode}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-slate-500">Geographic area</dt>
+                    <dt className="text-xs text-slate-500">Sales area</dt>
                     <dd className="text-slate-900">{agent.geographicArea}</dd>
                   </div>
                   <div>
                     <dt className="text-xs text-slate-500">Cerebus team leader</dt>
                     <dd className="text-slate-900">{agent.cerebusTeamLeader}</dd>
                   </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Skhokho agent code</dt>
+                    <dd className="font-mono tabular-nums text-slate-900 font-medium">
+                      {agent.cerebusAgentCode}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">
+                      Would you like to be a MoMo agent?
+                    </dt>
+                    <dd className="text-slate-900">{agent.momoAgent || 'No'}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div>
+                <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
+                  02 · Personal Identity &amp; Residential Address
+                </h3>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm border-t border-slate-100 pt-3">
                   <div>
                     <dt className="text-xs text-slate-500">First name</dt>
                     <dd className="text-slate-900">{agent.firstName}</dd>
@@ -446,27 +454,107 @@ export function AgentDossierDrawer({
                     <dd className="text-slate-900">{agent.surname}</dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-slate-500">Nationality</dt>
-                    <dd className="text-slate-900">{agent.nationality}</dd>
+                    <dt className="text-xs text-slate-500">Informal name</dt>
+                    <dd className="text-slate-900">{agent.informalName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Country of birth</dt>
+                    <dd className="text-slate-900">
+                      {agent.countryOfBirth || agent.nationality || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Country code</dt>
+                    <dd className="font-mono tabular-nums text-slate-900">
+                      {agent.countryCode || '—'}
+                    </dd>
                   </div>
                   <div>
                     <dt className="text-xs text-slate-500">ID document type</dt>
                     <dd className="text-slate-900">{agent.idDocumentType}</dd>
                   </div>
+                  {(agent.idDocumentType !== 'National ID' || agent.passportExpiryDate) && (
+                    <div>
+                      <dt className="text-xs text-slate-500">ID document expire date</dt>
+                      <dd className="font-mono tabular-nums text-slate-900">
+                        {agent.passportExpiryDate || '—'}
+                      </dd>
+                    </div>
+                  )}
                   <div>
-                    <dt className="text-xs text-slate-500">ID/Passport number</dt>
+                    <dt className="text-xs text-slate-500">ID document number</dt>
                     <dd className="font-mono tabular-nums text-slate-900">
                       {agent.idPassportNumber}
                     </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Date of birth</dt>
+                    <dd className="font-mono tabular-nums text-slate-900">
+                      {agent.dateOfBirth || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Gender</dt>
+                    <dd className="text-slate-900">{agent.gender || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Disabled</dt>
+                    <dd className="text-slate-900">{agent.isDisabled || 'No'}</dd>
+                  </div>
+                  {agent.isDisabled === 'Yes' && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs text-slate-500">Disability type</dt>
+                      <dd className="text-slate-900">
+                        {agent.disabilityType || '—'}
+                      </dd>
+                    </div>
+                  )}
+                  <div className="sm:col-span-2 pt-2 border-t border-slate-100">
+                    <dt className="text-xs text-slate-500">Residential address</dt>
+                    <dd className="text-slate-900 mt-0.5">
+                      {agent.residentialAddress || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Street number</dt>
+                    <dd className="text-slate-900">{agent.streetNumber || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Street name</dt>
+                    <dd className="text-slate-900">{agent.streetName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Suburb</dt>
+                    <dd className="text-slate-900">{agent.suburb || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Town/city</dt>
+                    <dd className="text-slate-900">{agent.townCity || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Postal code</dt>
+                    <dd className="font-mono tabular-nums text-slate-900">
+                      {agent.postalCode || '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Province</dt>
+                    <dd className="text-slate-900">{agent.province || '—'}</dd>
                   </div>
                 </dl>
               </div>
 
               <div>
                 <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
-                  Contact & Uniform Kit
+                  03 · Contact Channels
                 </h3>
                 <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm border-t border-slate-100 pt-3">
+                  <div>
+                    <dt className="text-xs text-slate-500">Email</dt>
+                    <dd className="text-slate-900 font-medium break-all">
+                      {agent.emailAddress || agent.email}
+                    </dd>
+                  </div>
                   <div>
                     <dt className="text-xs text-slate-500">Cellphone number</dt>
                     <dd className="font-mono tabular-nums text-slate-900">
@@ -474,7 +562,7 @@ export function AgentDossierDrawer({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-slate-500">Whatsapp number</dt>
+                    <dt className="text-xs text-slate-500">WhatsApp number</dt>
                     <dd className="font-mono tabular-nums text-slate-900">
                       {agent.whatsappNumber
                         ? agent.whatsappNumber.replace(/\s+/g, '')
@@ -482,13 +570,27 @@ export function AgentDossierDrawer({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-slate-500">Email</dt>
-                    <dd className="text-slate-900 break-all">{agent.email}</dd>
+                    <dt className="text-xs text-slate-500">Next of kin name</dt>
+                    <dd className="text-slate-900">
+                      {agent.nextOfKinName || '—'}
+                    </dd>
                   </div>
                   <div>
-                    <dt className="text-xs text-slate-500">T-shirt style & size</dt>
+                    <dt className="text-xs text-slate-500">
+                      Next of Kin contact number
+                    </dt>
+                    <dd className="font-mono tabular-nums text-slate-900">
+                      {agent.nextOfKinContactNumber
+                        ? agent.nextOfKinContactNumber.replace(/\s+/g, '')
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">
+                      Next of Kin relationship
+                    </dt>
                     <dd className="text-slate-900">
-                      {agent.tShirtStyle} · {agent.tShirtSize}
+                      {agent.nextOfKinRelationship || '—'}
                     </dd>
                   </div>
                   <div className="sm:col-span-2">
@@ -496,6 +598,26 @@ export function AgentDossierDrawer({
                     <dd className="text-slate-700 mt-0.5">
                       {agent.yourComments || 'No comments recorded.'}
                     </dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div>
+                <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-3">
+                  04 · Kit
+                </h3>
+                <dl className="grid grid-cols-1 sm:grid-cols-3 gap-x-6 gap-y-3 text-sm border-t border-slate-100 pt-3">
+                  <div>
+                    <dt className="text-xs text-slate-500">T-shirt style</dt>
+                    <dd className="text-slate-900">{agent.tShirtStyle}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">T-shirt size</dt>
+                    <dd className="text-slate-900">{agent.tShirtSize}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-slate-500">Hat size</dt>
+                    <dd className="text-slate-900">{agent.hatSize || '—'}</dd>
                   </div>
                 </dl>
               </div>
@@ -821,7 +943,7 @@ export function AgentDossierDrawer({
                         Agent Face Photo
                       </p>
                       <p className="text-xs text-slate-500 truncate">
-                        {agent.photoDocName || 'Not uploaded (optional)'}
+                        {agent.photoDocName || 'Not uploaded'}
                       </p>
                     </div>
                   </div>
@@ -842,7 +964,7 @@ export function AgentDossierDrawer({
                       Expand Photo
                     </button>
                   ) : (
-                    <span className="text-xs text-slate-400">Optional</span>
+                    <span className="text-xs text-red-700">Missing</span>
                   )}
                 </div>
 

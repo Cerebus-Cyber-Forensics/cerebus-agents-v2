@@ -26,6 +26,7 @@ import {
 } from '../types';
 import { getAgentFullName } from '../utils/cycleUtils';
 import { processUploadFile } from '../utils/fileUtils';
+import { BankSelectInput } from './BankSelectInput';
 
 interface MonthlyConfirmModalProps {
   agent: AgentRecord;
@@ -60,6 +61,7 @@ export function MonthlyConfirmModal({
     existingConfirmation?.accountNumber || agent.accountNumber,
   );
   const [bankFile, setBankFile] = useState<ProcessedUploadFile | null>(null);
+  const [missingOtherBankFields, setMissingOtherBankFields] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -143,16 +145,6 @@ export function MonthlyConfirmModal({
     e.target.value = '';
     if (!file) return;
 
-    if (
-      agent.idDocName &&
-      file.name.trim().toLowerCase() === agent.idDocName.trim().toLowerCase()
-    ) {
-      setError(
-        `Flagged: "${file.name}" matches your ID / Passport file name. File names cannot be the same — please upload a distinct bank statement file.`,
-      );
-      return;
-    }
-
     setUploadingFile(true);
     setError('');
     try {
@@ -168,6 +160,11 @@ export function MonthlyConfirmModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+
+    if (mode === 'updated_banking' && missingOtherBankFields) {
+      setError('Please enter both the custom bank name and branch code.');
+      return;
+    }
 
     if (
       !bankNameAndCode.trim() ||
@@ -350,18 +347,12 @@ export function MonthlyConfirmModal({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Bank name and code
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={FIELD_LIMITS.bankNameAndCode}
-                disabled={mode === 'confirmed_existing'}
+            <div className="sm:col-span-2">
+              <BankSelectInput
                 value={bankNameAndCode}
-                onChange={(e) => setBankNameAndCode(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                onChange={setBankNameAndCode}
+                disabled={mode === 'confirmed_existing'}
+                onOtherValidityChange={setMissingOtherBankFields}
               />
             </div>
 

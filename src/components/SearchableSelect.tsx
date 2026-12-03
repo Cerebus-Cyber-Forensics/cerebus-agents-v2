@@ -5,6 +5,8 @@ interface SearchableSelectProps {
   value: string;
   options: string[];
   onChange: (value: string) => void;
+  disabledOptions?: Set<string>;
+  disabledBadgeText?: string;
   placeholder?: string;
   searchPlaceholder?: string;
   emptyMessage?: string;
@@ -19,6 +21,8 @@ export function SearchableSelect({
   value,
   options,
   onChange,
+  disabledOptions,
+  disabledBadgeText = 'assigned',
   placeholder = 'Select an option',
   searchPlaceholder = 'Search...',
   emptyMessage = 'No matching options found',
@@ -48,6 +52,13 @@ export function SearchableSelect({
     return normalizedOptions.filter((opt) => opt.toLowerCase().includes(q));
   }, [normalizedOptions, query]);
 
+  const availableCount = useMemo(() => {
+    if (!disabledOptions || disabledOptions.size === 0) {
+      return normalizedOptions.length;
+    }
+    return normalizedOptions.filter((opt) => !disabledOptions.has(opt)).length;
+  }, [normalizedOptions, disabledOptions]);
+
   useEffect(() => {
     if (!isOpen) return;
     const timer = window.setTimeout(() => {
@@ -76,6 +87,7 @@ export function SearchableSelect({
   }, [query, isOpen]);
 
   const handleSelect = (option: string) => {
+    if (disabledOptions?.has(option)) return;
     onChange(option);
     setIsOpen(false);
     setQuery('');
@@ -95,7 +107,7 @@ export function SearchableSelect({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const target = filteredOptions[highlightedIndex];
-      if (target) {
+      if (target && !disabledOptions?.has(target)) {
         handleSelect(target);
       }
     } else if (e.key === 'Escape') {
@@ -122,8 +134,8 @@ export function SearchableSelect({
             ? 'bg-slate-50 text-slate-600 cursor-not-allowed border-slate-200'
             : 'cursor-pointer hover:border-slate-300'
         } ${invalid ? 'border-red-400 ring-1 ring-red-300' : 'border-slate-200'} ${
-          mono ? 'font-mono' : ''
-        } ${uppercase ? 'uppercase' : ''}`}
+          value && mono ? 'font-mono' : ''
+        } ${value && uppercase ? 'uppercase' : ''}`}
       >
         <span className={value ? 'text-slate-900 truncate' : 'text-slate-400 truncate'}>
           {value || placeholder}
@@ -175,26 +187,43 @@ export function SearchableSelect({
             ) : (
               filteredOptions.map((opt, idx) => {
                 const isSelected = opt === value;
-                const isHighlighted = idx === highlightedIndex;
+                const isOptionDisabled = Boolean(disabledOptions?.has(opt));
+                const isHighlighted = idx === highlightedIndex && !isOptionDisabled;
                 return (
-                  <li key={opt} role="option" aria-selected={isSelected}>
+                  <li
+                    key={opt}
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-disabled={isOptionDisabled}
+                  >
                     <button
                       type="button"
-                      onMouseEnter={() => setHighlightedIndex(idx)}
+                      disabled={isOptionDisabled}
+                      onMouseEnter={() => {
+                        if (!isOptionDisabled) setHighlightedIndex(idx);
+                      }}
                       onClick={() => handleSelect(opt)}
-                      className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
                         mono ? 'font-mono' : ''
                       } ${uppercase ? 'uppercase' : ''} ${
-                        isSelected
-                          ? 'bg-blue-50 text-[#0812B8] font-semibold'
-                          : isHighlighted
-                            ? 'bg-slate-100 text-slate-900'
-                            : 'text-slate-700 hover:bg-slate-50'
+                        isOptionDisabled
+                          ? 'bg-slate-50 text-slate-400 cursor-not-allowed'
+                          : isSelected
+                            ? 'bg-blue-50 text-[#0812B8] font-semibold cursor-pointer'
+                            : isHighlighted
+                              ? 'bg-slate-100 text-slate-900 cursor-pointer'
+                              : 'text-slate-700 hover:bg-slate-50 cursor-pointer'
                       }`}
                     >
                       <span className="truncate">{opt}</span>
-                      {isSelected && (
-                        <Check className="w-3.5 h-3.5 text-[#0812B8] shrink-0" />
+                      {isOptionDisabled ? (
+                        <span className="normal-case font-sans text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-500 shrink-0">
+                          {disabledBadgeText}
+                        </span>
+                      ) : (
+                        isSelected && (
+                          <Check className="w-3.5 h-3.5 text-[#0812B8] shrink-0" />
+                        )
                       )}
                     </button>
                   </li>
@@ -205,7 +234,9 @@ export function SearchableSelect({
 
           <div className="px-3 py-1.5 bg-slate-50 border-t border-slate-100 text-[11px] text-slate-500 flex items-center justify-between">
             <span>
-              {filteredOptions.length} of {normalizedOptions.length} available
+              {disabledOptions && disabledOptions.size > 0
+                ? `${filteredOptions.length} of ${normalizedOptions.length} shown · ${availableCount} available`
+                : `${filteredOptions.length} of ${normalizedOptions.length} available`}
             </span>
           </div>
         </div>

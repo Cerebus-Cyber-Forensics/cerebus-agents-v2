@@ -340,16 +340,21 @@ export function AgentSelfServiceView({
 
           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
             <div>
-              <dt className="text-xs text-slate-500">Email Address</dt>
-              <dd className="text-slate-900 break-all">{agent.emailAddress}</dd>
+              <dt className="text-xs text-slate-500">Email</dt>
+              <dd className="text-slate-900 break-all">
+                {agent.emailAddress || agent.email}
+              </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Contact Email</dt>
-              <dd className="text-slate-900 break-all">{agent.email}</dd>
+              <dt className="text-xs text-slate-500">Informal name</dt>
+              <dd className="text-slate-900">{agent.informalName || '—'}</dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Nationality</dt>
-              <dd className="text-slate-900">{agent.nationality}</dd>
+              <dt className="text-xs text-slate-500">Country of birth</dt>
+              <dd className="text-slate-900">
+                {agent.countryOfBirth || agent.nationality || '—'}
+                {agent.countryCode ? ` (${agent.countryCode})` : ''}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-slate-500">
@@ -357,6 +362,36 @@ export function AgentSelfServiceView({
               </dt>
               <dd className="font-mono tabular-nums text-slate-900">
                 {agent.idPassportNumber}
+              </dd>
+            </div>
+            {(agent.idDocumentType !== 'National ID' || agent.passportExpiryDate) && (
+              <div>
+                <dt className="text-xs text-slate-500">ID document expire date</dt>
+                <dd className="font-mono tabular-nums text-slate-900">
+                  {agent.passportExpiryDate || '—'}
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt className="text-xs text-slate-500">Date of birth &amp; Gender</dt>
+              <dd className="text-slate-900">
+                <span className="font-mono tabular-nums">
+                  {agent.dateOfBirth || '—'}
+                </span>{' '}
+                · {agent.gender || '—'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">MoMo agent</dt>
+              <dd className="text-slate-900">{agent.momoAgent || 'No'}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-slate-500">Disabled</dt>
+              <dd className="text-slate-900">
+                {agent.isDisabled || 'No'}
+                {agent.isDisabled === 'Yes' && agent.disabilityType
+                  ? ` (${agent.disabilityType})`
+                  : ''}
               </dd>
             </div>
             <div>
@@ -369,9 +404,36 @@ export function AgentSelfServiceView({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">T-Shirt Kit</dt>
+              <dt className="text-xs text-slate-500">Kit (T-shirt &amp; Hat)</dt>
               <dd className="text-slate-900">
                 {agent.tShirtStyle} · {agent.tShirtSize}
+                {agent.hatSize ? ` · Hat ${agent.hatSize}` : ''}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-slate-500">Residential address</dt>
+              <dd className="text-slate-900">
+                {agent.residentialAddress ||
+                  ([
+                    [agent.streetNumber, agent.streetName]
+                      .filter(Boolean)
+                      .join(' '),
+                    agent.suburb,
+                    agent.townCity,
+                    agent.province,
+                    agent.postalCode,
+                  ]
+                    .filter(Boolean)
+                    .join(', ') ||
+                    '—')}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-slate-500">Next of Kin</dt>
+              <dd className="text-slate-900">
+                {agent.nextOfKinName
+                  ? `${agent.nextOfKinName}${agent.nextOfKinRelationship ? ` (${agent.nextOfKinRelationship})` : ''}${agent.nextOfKinContactNumber ? ` · ${agent.nextOfKinContactNumber.replace(/\s+/g, '')}` : ''}`
+                  : '—'}
               </dd>
             </div>
             <div className="sm:col-span-2">

@@ -129,6 +129,12 @@
           "description": "Assigned Cerebus team leader name.",
           "maxLength": 120
         },
+        "momoAgent": {
+          "type": "string",
+          "description": "Whether the agent wishes to be a MoMo agent.",
+          "enum": ["Yes", "No", ""],
+          "maxLength": 8
+        },
         "firstName": {
           "type": "string",
           "description": "Agent legal first name.",
@@ -144,10 +150,25 @@
           "description": "Agent legal surname.",
           "maxLength": 80
         },
+        "informalName": {
+          "type": "string",
+          "description": "Preferred informal name or nickname.",
+          "maxLength": 80
+        },
         "nationality": {
           "type": "string",
-          "description": "Agent nationality.",
+          "description": "Agent nationality (legacy synced from countryOfBirth).",
           "maxLength": 80
+        },
+        "countryOfBirth": {
+          "type": "string",
+          "description": "Agent country of birth.",
+          "maxLength": 80
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "Telephone dialing code associated with country of birth.",
+          "maxLength": 16
         },
         "idDocumentType": {
           "type": "string",
@@ -155,10 +176,72 @@
           "enum": ["National ID", "Passport", "Driver's License", "Asylum / Permit"],
           "maxLength": 40
         },
+        "passportExpiryDate": {
+          "type": "string",
+          "description": "ID document expiration date when a non-National ID document type is selected.",
+          "maxLength": 20
+        },
         "idPassportNumber": {
           "type": "string",
           "description": "National ID or Passport number.",
           "maxLength": 60
+        },
+        "dateOfBirth": {
+          "type": "string",
+          "description": "Agent date of birth.",
+          "maxLength": 20
+        },
+        "gender": {
+          "type": "string",
+          "description": "Agent gender.",
+          "enum": ["Male", "Female", ""],
+          "maxLength": 16
+        },
+        "isDisabled": {
+          "type": "string",
+          "description": "Whether the agent has a disability.",
+          "enum": ["Yes", "No", ""],
+          "maxLength": 8
+        },
+        "disabilityType": {
+          "type": "string",
+          "description": "Description of disability when disabled is Yes.",
+          "maxLength": 200
+        },
+        "residentialAddress": {
+          "type": "string",
+          "description": "Full formatted residential address.",
+          "maxLength": 300
+        },
+        "streetNumber": {
+          "type": "string",
+          "description": "Residential street number.",
+          "maxLength": 40
+        },
+        "streetName": {
+          "type": "string",
+          "description": "Residential street name.",
+          "maxLength": 160
+        },
+        "suburb": {
+          "type": "string",
+          "description": "Residential suburb.",
+          "maxLength": 120
+        },
+        "townCity": {
+          "type": "string",
+          "description": "Residential town or city.",
+          "maxLength": 120
+        },
+        "postalCode": {
+          "type": "string",
+          "description": "Residential postal code.",
+          "maxLength": 20
+        },
+        "province": {
+          "type": "string",
+          "description": "Residential province.",
+          "maxLength": 80
         },
         "cellphoneNumber": {
           "type": "string",
@@ -176,6 +259,21 @@
           "description": "Agent contact or notification email.",
           "maxLength": 200
         },
+        "nextOfKinName": {
+          "type": "string",
+          "description": "Next of Kin full name.",
+          "maxLength": 120
+        },
+        "nextOfKinContactNumber": {
+          "type": "string",
+          "description": "Next of Kin contact number.",
+          "maxLength": 40
+        },
+        "nextOfKinRelationship": {
+          "type": "string",
+          "description": "Relationship of Next of Kin to the agent.",
+          "maxLength": 80
+        },
         "tShirtStyle": {
           "type": "string",
           "description": "Uniform T-shirt style preference.",
@@ -186,6 +284,12 @@
           "type": "string",
           "description": "Uniform T-shirt size.",
           "enum": ["XS", "S", "M", "L", "XL", "2XL", "3XL"],
+          "maxLength": 10
+        },
+        "hatSize": {
+          "type": "string",
+          "description": "Uniform Hat size.",
+          "enum": ["XS", "S", "M", "L", "XL", "2XL", "3XL", ""],
           "maxLength": 10
         },
         "yourComments": {
@@ -856,6 +960,74 @@
       },
       "required": ["bankKey", "agentId", "ownerUid", "createdAt", "updatedAt"]
     },
+    "AgentCodeRegistry": {
+      "title": "AgentCodeRegistry",
+      "description": "PII-free index of assigned Cerebus agent codes so onboarding forms can mark assigned codes as disabled.",
+      "type": "object",
+      "properties": {
+        "agentCode": {
+          "type": "string",
+          "description": "Normalized uppercase Cerebus agent code.",
+          "pattern": "^[A-Za-z0-9\\-_]+$",
+          "maxLength": 40
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Agent dossier ID currently assigned to this code.",
+          "maxLength": 140
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the agent owner.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest registry write."
+        }
+      },
+      "required": ["agentCode", "agentId", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "IdentityRegistry": {
+      "title": "IdentityRegistry",
+      "description": "PII-free SHA-256 composite UID index derived from ID/passport number, first name, and surname to block duplicate sign-ups.",
+      "type": "object",
+      "properties": {
+        "identityKey": {
+          "type": "string",
+          "description": "Deterministic SHA-256 key uid_<hex> derived from normalized ID/passport number, first name, and surname.",
+          "pattern": "^uid_[a-f0-9]{64}$",
+          "maxLength": 68
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Agent dossier ID registered with this identity UID.",
+          "maxLength": 140
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the agent owner.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest registry write."
+        }
+      },
+      "required": ["identityKey", "agentId", "ownerUid", "createdAt", "updatedAt"]
+    },
     "SignupInvite": {
       "title": "SignupInvite",
       "description": "Role-linked signup invitation token binding a shareable signup URL to an authoritative role (super_user, admin, team_leader, or agent).",
@@ -978,6 +1150,14 @@
     "/bank_registry/{bankKey}": {
       "schema": { "$ref": "#/entities/BankRegistry" },
       "description": "Hashed bank account uniqueness registry for duplicate prevention."
+    },
+    "/agent_code_registry/{agentCode}": {
+      "schema": { "$ref": "#/entities/AgentCodeRegistry" },
+      "description": "PII-free index of assigned Cerebus agent codes."
+    },
+    "/identity_registry/{identityKey}": {
+      "schema": { "$ref": "#/entities/IdentityRegistry" },
+      "description": "PII-free hashed identity UID index preventing duplicate agent sign-ups."
     },
     "/signup_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/SignupInvite" },

@@ -1,45 +1,118 @@
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Archive,
   Ban,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  KeyRound,
   RotateCcw,
   Search,
   Shield,
   Trash2,
   UserCheck,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
   deleteUserAccount,
+  provisionPlatformUserAccount,
+  ProvisionPlatformUserResult,
   updateUserAccountStatus,
   updateUserRole,
 } from '../services/ledgerService';
 import {
+  ADMIN_ACTIVATION_EMAILS,
+  AgentRecord,
   isAdminOrSuper,
-  isPrimarySuperUserAccount,
   isSuperUser,
+  OFFICIAL_TEAM_LEADERS,
   UserAccount,
   UserAccountStatus,
   UserRole,
 } from '../types';
-import { formatTimestamp, toMillis } from '../utils/cycleUtils';
+import { formatTimestamp, getAgentFullName, toMillis } from '../utils/cycleUtils';
 import { getUserRoleTheme } from '../utils/roleTheme';
 
 interface TeamAccessViewProps {
   users: UserAccount[];
+  agents?: AgentRecord[];
   actor: UserAccount;
   teamLeaderOptions: string[];
   onToast: (message: string) => void;
 }
 
 type UserViewFilter =
+  | 'active_all'
+  | 'admins'
+  | 'team_leaders'
+  | 'agents_new'
   | 'signed_in'
   | 'never_signed_in'
-  | 'active_all'
   | 'disabled'
   | 'archived';
+
+type UnifiedEntry =
+  | {
+      entryKey: string;
+      kind: 'user';
+      user: UserAccount;
+      linkedAgent?: AgentRecord;
+      displayName: string;
+      subtitle: string;
+      agentMeta?: string;
+      role: UserRole;
+      teamLeaderName: string;
+      status: UserAccountStatus;
+      hasSignedIn: boolean;
+      firstSignInAt: unknown;
+      lastSignInAt: unknown;
+      sortTime: number;
+    }
+  | {
+      entryKey: string;
+      kind: 'unlinked_agent';
+      agent: AgentRecord;
+      displayName: string;
+      subtitle: string;
+      agentMeta: string;
+      role: UserRole;
+      teamLeaderName: string;
+      status: 'directory_only';
+      hasSignedIn: false;
+      firstSignInAt: null;
+      lastSignInAt: null;
+      sortTime: number;
+    }
+  | {
+      entryKey: string;
+      kind: 'unlinked_leader';
+      leaderName: string;
+      displayName: string;
+      subtitle: string;
+      role: UserRole;
+      teamLeaderName: string;
+      status: 'directory_only';
+      hasSignedIn: false;
+      firstSignInAt: null;
+      lastSignInAt: null;
+      sortTime: number;
+    }
+  | {
+      entryKey: string;
+      kind: 'pending_admin';
+      email: string;
+      displayName: string;
+      subtitle: string;
+      role: 'admin';
+      teamLeaderName: string;
+      status: 'pending_login';
+      hasSignedIn: false;
+      firstSignInAt: null;
+      lastSignInAt: null;
+      sortTime: number;
+    };
 
 function getInitials(name: string, email: string): string {
   const source = (name || email || 'U').trim();
@@ -58,9 +131,18 @@ function hasEverSignedIn(user: UserAccount): boolean {
   return Boolean(user.hasSignedIn || user.firstSignInAt || user.lastSignInAt);
 }
 
+const ROLE_SORT_PRIORITY: Record<UserRole, number> = {
+  super_user: 0,
+  admin: 1,
+  team_leader: 2,
+  agent: 3,
+};
+
 export function TeamAccessView({
   users,
+  agents = [],
   actor,
+  teamLeaderOptions,
   onToast,
 }: TeamAccessViewProps) {
   const [roleDrafts, setRoleDrafts] = useState<
@@ -68,101 +150,410 @@ export function TeamAccessView({
   >({});
   const [viewFilter, setViewFilter] = useState<UserViewFilter>('active_all');
   const [searchTerm, setSearchTerm] = useState('');
-  const [savingUid, setSavingUid] = useState<string | null>(null);
+  const [savingKey, setSavingKey] = useState<string | null>(null);
   const [statusBusyUid, setStatusBusyUid] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UserAccount | null>(null);
   const [deletingUid, setDeletingUid] = useState<string | null>(null);
   const [error, setError] = useState('');
 
+  // Provisioned login receipt (after provisioning a directory record or creating a new user)
+  const [provisionReceipt, setProvisionReceipt] =
+    useState<ProvisionPlatformUserResult | null>(null);
+  const [copiedKey, setCopiedKey] = useState('');
+
+  // Add User modal state
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [newDisplayName, setNewDisplayName] = useState('');
+  const [newLoginOrEmail, setNewLoginOrEmail] = useState('');
+  const [newRole, setNewRole] = useState<UserRole>('team_leader');
+  const [newTeamLeaderName, setNewTeamLeaderName] = useState<string>(
+    OFFICIAL_TEAM_LEADERS[0],
+  );
+  const [creatingUser, setCreatingUser] = useState(false);
+
   const actorIsSuper = isSuperUser(actor.role);
 
+  const leaderChoices = useMemo(
+    () =>
+      Array.from(
+        new Set([...OFFICIAL_TEAM_LEADERS, ...teamLeaderOptions].filter(Boolean)),
+      ).sort(),
+    [teamLeaderOptions],
+  );
+
+  const agentMaps = useMemo(() => {
+    const byId = new Map<string, AgentRecord>();
+    const byOwnerUid = new Map<string, AgentRecord>();
+    const byEmail = new Map<string, AgentRecord>();
+    for (const a of agents) {
+      byId.set(a.agentId, a);
+      if (a.ownerUid && a.ownerUid !== 'public_signup') {
+        byOwnerUid.set(a.ownerUid, a);
+      }
+      if (a.emailAddress) {
+        byEmail.set(a.emailAddress.trim().toLowerCase(), a);
+      }
+    }
+    return { byId, byOwnerUid, byEmail };
+  }, [agents]);
+
+  const unifiedEntries = useMemo<UnifiedEntry[]>(() => {
+    const entries: UnifiedEntry[] = [];
+    const matchedAgentIds = new Set<string>();
+    const matchedLeaderNames = new Set<string>();
+    const userEmails = new Set<string>();
+
+    for (const u of users) {
+      const emailLower = (u.email || '').trim().toLowerCase();
+      if (emailLower) userEmails.add(emailLower);
+
+      const linkedAgent =
+        (u.linkedAgentId ? agentMaps.byId.get(u.linkedAgentId) : undefined) ||
+        agentMaps.byOwnerUid.get(u.uid) ||
+        (emailLower ? agentMaps.byEmail.get(emailLower) : undefined);
+
+      if (linkedAgent) {
+        matchedAgentIds.add(linkedAgent.agentId);
+      }
+      if (u.role === 'team_leader') {
+        if (u.teamLeaderName) {
+          matchedLeaderNames.add(u.teamLeaderName.trim().toLowerCase());
+        }
+        if (u.displayName) {
+          matchedLeaderNames.add(u.displayName.trim().toLowerCase());
+        }
+      }
+
+      const status = getEffectiveStatus(u);
+      const signedInFlag = hasEverSignedIn(u);
+      const agentMeta = linkedAgent
+        ? `${linkedAgent.cerebusAgentCode} · ${linkedAgent.emailAddress}${
+            linkedAgent.cerebusTeamLeader
+              ? ` · Team: ${linkedAgent.cerebusTeamLeader}`
+              : ''
+          }`
+        : u.teamLeaderName
+          ? `Team Scope: ${u.teamLeaderName}`
+          : undefined;
+
+      entries.push({
+        entryKey: u.uid,
+        kind: 'user',
+        user: u,
+        linkedAgent,
+        displayName: u.displayName || u.email,
+        subtitle: u.email,
+        agentMeta,
+        role: u.role,
+        teamLeaderName: u.teamLeaderName || '',
+        status,
+        hasSignedIn: signedInFlag,
+        firstSignInAt: u.firstSignInAt || u.lastSignInAt || null,
+        lastSignInAt: u.lastSignInAt || null,
+        sortTime: Math.max(toMillis(u.createdAt), toMillis(u.lastSignInAt)),
+      });
+    }
+
+    // Add directory Agents who do not yet have a matching /users document
+    for (const a of agents) {
+      if (matchedAgentIds.has(a.agentId)) continue;
+      const fullName = getAgentFullName(a) || a.emailAddress || a.cerebusAgentCode;
+      entries.push({
+        entryKey: `dir_agent_${a.agentId}`,
+        kind: 'unlinked_agent',
+        agent: a,
+        displayName: fullName,
+        subtitle: a.emailAddress,
+        agentMeta: `${a.cerebusAgentCode} · Area: ${a.geographicArea} · Team: ${a.cerebusTeamLeader}`,
+        role: 'agent',
+        teamLeaderName: a.cerebusTeamLeader || '',
+        status: 'directory_only',
+        hasSignedIn: false,
+        firstSignInAt: null,
+        lastSignInAt: null,
+        sortTime: toMillis(a.timestamp),
+      });
+    }
+
+    // Add official / directory Team Leaders who do not yet have a matching /users account
+    for (const leader of leaderChoices) {
+      if (matchedLeaderNames.has(leader.trim().toLowerCase())) continue;
+      entries.push({
+        entryKey: `dir_leader_${leader}`,
+        kind: 'unlinked_leader',
+        leaderName: leader,
+        displayName: leader,
+        subtitle: `Team Scope: ${leader}`,
+        role: 'team_leader',
+        teamLeaderName: leader,
+        status: 'directory_only',
+        hasSignedIn: false,
+        firstSignInAt: null,
+        lastSignInAt: null,
+        sortTime: 0,
+      });
+    }
+
+    // Add Bootstrapped Admin accounts not yet present in /users
+    for (const adminEmail of ADMIN_ACTIVATION_EMAILS) {
+      const lower = adminEmail.trim().toLowerCase();
+      if (userEmails.has(lower)) continue;
+      entries.push({
+        entryKey: `pending_admin_${lower}`,
+        kind: 'pending_admin',
+        email: lower,
+        displayName:
+          lower === 'sikhosana.ts@gmail.com'
+            ? 'Thulani Sikhosana'
+            : 'Cerebus Admin',
+        subtitle: lower,
+        role: 'admin',
+        teamLeaderName: '',
+        status: 'pending_login',
+        hasSignedIn: false,
+        firstSignInAt: null,
+        lastSignInAt: null,
+        sortTime: 0,
+      });
+    }
+
+    return entries;
+  }, [users, agents, agentMaps, leaderChoices]);
+
   const counts = useMemo(() => {
+    let activeAll = 0;
+    let admins = 0;
+    let teamLeaders = 0;
+    let agentsCount = 0;
     let signedIn = 0;
     let neverSignedIn = 0;
-    let activeAll = 0;
     let disabled = 0;
     let archived = 0;
 
-    for (const u of users) {
-      const status = getEffectiveStatus(u);
-      if (status === 'archived') {
+    for (const entry of unifiedEntries) {
+      if (entry.status === 'archived') {
         archived += 1;
-      } else {
-        activeAll += 1;
-        if (hasEverSignedIn(u)) {
-          signedIn += 1;
-        } else {
-          neverSignedIn += 1;
-        }
-        if (status === 'disabled') disabled += 1;
+        continue;
       }
+      activeAll += 1;
+      if (isAdminOrSuper(entry.role)) admins += 1;
+      else if (entry.role === 'team_leader') teamLeaders += 1;
+      else if (entry.role === 'agent') agentsCount += 1;
+
+      if (entry.status === 'disabled') disabled += 1;
+      if (entry.hasSignedIn) signedIn += 1;
+      else neverSignedIn += 1;
     }
 
-    return { signedIn, neverSignedIn, activeAll, disabled, archived };
-  }, [users]);
+    return {
+      activeAll,
+      admins,
+      teamLeaders,
+      agentsCount,
+      signedIn,
+      neverSignedIn,
+      disabled,
+      archived,
+    };
+  }, [unifiedEntries]);
 
-  const visibleUsers = useMemo(() => {
+  const visibleEntries = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    const base = users.filter((u) => {
-      const status = getEffectiveStatus(u);
-      const signedInFlag = hasEverSignedIn(u);
-      if (viewFilter === 'signed_in') {
-        if (status === 'archived' || !signedInFlag) return false;
-      } else if (viewFilter === 'never_signed_in') {
-        if (status === 'archived' || signedInFlag) return false;
-      } else if (viewFilter === 'active_all') {
-        if (status === 'archived') return false;
+    const filtered = unifiedEntries.filter((entry) => {
+      if (viewFilter === 'archived') {
+        if (entry.status !== 'archived') return false;
       } else if (viewFilter === 'disabled') {
-        if (status !== 'disabled') return false;
-      } else if (viewFilter === 'archived') {
-        if (status !== 'archived') return false;
+        if (entry.status !== 'disabled') return false;
+      } else {
+        if (entry.status === 'archived') return false;
+        if (viewFilter === 'admins' && !isAdminOrSuper(entry.role)) return false;
+        if (viewFilter === 'team_leaders' && entry.role !== 'team_leader')
+          return false;
+        if (viewFilter === 'agents_new' && entry.role !== 'agent') return false;
+        if (viewFilter === 'signed_in' && !entry.hasSignedIn) return false;
+        if (viewFilter === 'never_signed_in' && entry.hasSignedIn) return false;
       }
 
       if (!q) return true;
       const haystack = [
-        u.displayName,
-        u.email,
-        u.role.replace('_', ' '),
-        u.teamLeaderName || '',
-        status,
-        signedInFlag ? 'signed in' : 'never signed in',
+        entry.displayName,
+        entry.subtitle,
+        entry.role.replace('_', ' '),
+        entry.teamLeaderName,
+        entry.kind === 'user' || entry.kind === 'unlinked_agent'
+          ? entry.agentMeta || ''
+          : '',
+        entry.status,
       ]
         .join(' ')
         .toLowerCase();
       return haystack.includes(q);
     });
 
-    return [...base].sort((a, b) => {
-      const signInDiff = toMillis(b.lastSignInAt) - toMillis(a.lastSignInAt);
-      if (signInDiff !== 0) return signInDiff;
-      return toMillis(b.createdAt) - toMillis(a.createdAt);
+    return [...filtered].sort((a, b) => {
+      if (viewFilter === 'active_all') {
+        const roleDiff = ROLE_SORT_PRIORITY[a.role] - ROLE_SORT_PRIORITY[b.role];
+        if (roleDiff !== 0) return roleDiff;
+      }
+      const timeDiff = b.sortTime - a.sortTime;
+      if (timeDiff !== 0) return timeDiff;
+      return a.displayName.localeCompare(b.displayName);
     });
-  }, [users, viewFilter, searchTerm]);
+  }, [unifiedEntries, viewFilter, searchTerm]);
 
-  const handleSaveUser = async (target: UserAccount) => {
+  const resolveDefaultTeamLeader = (entry: UnifiedEntry): string => {
+    if (entry.teamLeaderName) return entry.teamLeaderName;
+    const matchedOfficial = leaderChoices.find(
+      (tl) => tl.toLowerCase() === entry.displayName.trim().toLowerCase(),
+    );
+    if (matchedOfficial) return matchedOfficial;
+    if (entry.kind === 'user' && entry.linkedAgent?.cerebusTeamLeader) {
+      return entry.linkedAgent.cerebusTeamLeader;
+    }
+    return entry.displayName || leaderChoices[0] || '';
+  };
+
+  const handleSaveExistingUser = async (entry: Extract<UnifiedEntry, { kind: 'user' }>) => {
+    const target = entry.user;
     setError('');
-    const draft = roleDrafts[target.uid] || {
+    const draft = roleDrafts[entry.entryKey] || {
       role: target.role,
       teamLeaderName: target.teamLeaderName || '',
     };
 
-    if (!actorIsSuper && (isAdminOrSuper(target.role) || isAdminOrSuper(draft.role))) {
-      setError('Only a Super User can assign or modify Admin and Super User roles.');
+    if (!actorIsSuper && (target.role === 'super_user' || draft.role === 'super_user')) {
+      setError('Only a Super User can assign or modify the Super User role.');
       return;
     }
 
-    setSavingUid(target.uid);
+    const nextLeaderName =
+      draft.role === 'team_leader'
+        ? (draft.teamLeaderName || resolveDefaultTeamLeader(entry)).trim()
+        : '';
+
+    if (draft.role === 'team_leader' && !nextLeaderName) {
+      setError(
+        `Please select a Team Scope for ${target.displayName || target.email}.`,
+      );
+      return;
+    }
+
+    setSavingKey(entry.entryKey);
     try {
-      await updateUserRole(target, draft.role, '', actor);
+      await updateUserRole(target, draft.role, nextLeaderName, actor);
+      setRoleDrafts((prev) => {
+        if (!(entry.entryKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[entry.entryKey];
+        return next;
+      });
       onToast(
-        `Updated role for ${target.email} to ${getUserRoleTheme(draft.role).label}.`,
+        `Assigned ${getUserRoleTheme(draft.role).label}${
+          nextLeaderName ? ` (${nextLeaderName})` : ''
+        } role to ${target.displayName || target.email}.`,
       );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Unable to update user access.',
       );
     } finally {
-      setSavingUid(null);
+      setSavingKey(null);
+    }
+  };
+
+  const handleProvisionDirectoryEntry = async (
+    entry: Extract<UnifiedEntry, { kind: 'unlinked_agent' | 'unlinked_leader' }>,
+  ) => {
+    setError('');
+    const draft = roleDrafts[entry.entryKey] || {
+      role: entry.role,
+      teamLeaderName: entry.teamLeaderName || '',
+    };
+
+    if (!actorIsSuper && draft.role === 'super_user') {
+      setError('Only a Super User can assign the Super User role.');
+      return;
+    }
+
+    const nextLeaderName =
+      draft.role === 'team_leader'
+        ? (draft.teamLeaderName || resolveDefaultTeamLeader(entry)).trim()
+        : '';
+
+    if (draft.role === 'team_leader' && !nextLeaderName) {
+      setError(`Please select a Team Scope for ${entry.displayName}.`);
+      return;
+    }
+
+    setSavingKey(entry.entryKey);
+    try {
+      const res = await provisionPlatformUserAccount({
+        displayName: entry.displayName,
+        loginOrEmail:
+          entry.kind === 'unlinked_agent'
+            ? entry.agent.cerebusAgentCode
+            : entry.leaderName.replace(/\s+/g, '.'),
+        role: draft.role,
+        teamLeaderName: nextLeaderName,
+        linkedAgentId:
+          entry.kind === 'unlinked_agent' ? entry.agent.agentId : undefined,
+        actor,
+      });
+      setProvisionReceipt(res);
+      setRoleDrafts((prev) => {
+        if (!(entry.entryKey in prev)) return prev;
+        const next = { ...prev };
+        delete next[entry.entryKey];
+        return next;
+      });
+      onToast(
+        `Created portal login for ${entry.displayName} as ${getUserRoleTheme(draft.role).label}.`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to provision user login and role.',
+      );
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleCreateNewUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!newDisplayName.trim()) {
+      setError('Please enter the user’s full name.');
+      return;
+    }
+    if (newRole === 'team_leader' && !newTeamLeaderName.trim()) {
+      setError('Please select a Team Scope for the Team Leader.');
+      return;
+    }
+    setCreatingUser(true);
+    try {
+      const res = await provisionPlatformUserAccount({
+        displayName: newDisplayName.trim(),
+        loginOrEmail: newLoginOrEmail.trim(),
+        role: newRole,
+        teamLeaderName:
+          newRole === 'team_leader' ? newTeamLeaderName.trim() : '',
+        actor,
+      });
+      setProvisionReceipt(res);
+      setAddModalOpen(false);
+      setNewDisplayName('');
+      setNewLoginOrEmail('');
+      onToast(
+        `Created ${getUserRoleTheme(newRole).label} account for ${res.user.displayName}.`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to create platform user.',
+      );
+    } finally {
+      setCreatingUser(false);
     }
   };
 
@@ -210,6 +601,16 @@ export function TeamAccessView({
     }
   };
 
+  const copyText = async (key: string, val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(''), 2200);
+    } catch {
+      // Clipboard may be restricted
+    }
+  };
+
   return (
     <div className="space-y-6">
       {error && (
@@ -218,27 +619,152 @@ export function TeamAccessView({
         </div>
       )}
 
+      {provisionReceipt && (
+        <div className="bg-[#0B1120] text-white rounded-xl p-5 border border-slate-800 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <KeyRound className="w-4 h-4 text-blue-400 mt-0.5 shrink-0" />
+              <div>
+                <h4 className="text-sm font-semibold text-white">
+                  Portal Login Created · {provisionReceipt.user.displayName} (
+                  {getUserRoleTheme(provisionReceipt.user.role).label})
+                </h4>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Share these one-time credentials so they can sign in at{' '}
+                  <span className="font-mono text-white">
+                    {window.location.origin}
+                  </span>
+                  .
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(
+                    'all',
+                    `Portal URL: ${window.location.origin}\nLogin: ${provisionReceipt.credentials.loginUsername}\nTemp Password: ${provisionReceipt.credentials.tempPassword}`,
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#1420D8] rounded-md cursor-pointer whitespace-nowrap"
+              >
+                {copiedKey === 'all' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy All</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProvisionReceipt(null)}
+                aria-label="Dismiss credentials receipt"
+                className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="bg-slate-900/90 border border-slate-700 rounded-lg p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-slate-400 block">User Login</span>
+                <span className="font-mono font-semibold text-sm text-white break-all">
+                  {provisionReceipt.credentials.loginUsername}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(
+                    'login',
+                    provisionReceipt.credentials.loginUsername,
+                  )
+                }
+                aria-label="Copy login"
+                className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded cursor-pointer shrink-0"
+              >
+                {copiedKey === 'login' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+            <div className="bg-slate-900/90 border border-slate-700 rounded-lg p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-slate-400 block">Temporary Password</span>
+                <span className="font-mono font-semibold text-sm text-amber-300 break-all">
+                  {provisionReceipt.credentials.tempPassword}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(
+                    'pass',
+                    provisionReceipt.credentials.tempPassword,
+                  )
+                }
+                aria-label="Copy temporary password"
+                className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded cursor-pointer shrink-0"
+              >
+                {copiedKey === 'pass' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 space-y-3">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <Shield className="w-4 h-4 text-slate-700 shrink-0" />
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Platform Users, First Sign-In Tracking & Role Assignments
+                  Platform Users &amp; Post-Signup Role Assignments
                 </h3>
                 <p className="text-xs text-slate-500">
                   {actorIsSuper
-                    ? 'Super User control: manage Super User, Admin, Team Leader, and Agent roles, first sign-in flags, and account lifecycle.'
-                    : 'Administrator control: manage Team Leader and Agent roles, view first sign-in flags, and disable or archive non-admin accounts.'}
+                    ? 'Super User control: all Admins, Team Leaders, and Agents are managed here with role and team scope assignment.'
+                    : 'Administrator control: assign Admin, Team Leader (with team scope), or Agent roles to signed-up users and manage access.'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto self-start lg:self-auto">
+            <button
+              type="button"
+              onClick={() => {
+                setError('');
+                setAddModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] rounded-lg transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add User / Role</span>
+            </button>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
               {(
                 [
-                  ['active_all', `All Users (${counts.activeAll})`],
+                  ['active_all', `All (${counts.activeAll})`],
+                  ['admins', `Admins (${counts.admins})`],
+                  ['team_leaders', `Team Leaders (${counts.teamLeaders})`],
+                  ['agents_new', `Agents (${counts.agentsCount})`],
                   ['signed_in', `Signed In (${counts.signedIn})`],
                   ['never_signed_in', `Never Signed In (${counts.neverSignedIn})`],
                   ['disabled', `Disabled (${counts.disabled})`],
@@ -259,21 +785,21 @@ export function TeamAccessView({
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="relative max-w-sm">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search user by name, email, role, or team leader..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
+            <div className="relative w-full lg:w-72 shrink-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search name, code, email, role, or team..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
           </div>
         </div>
 
-        {visibleUsers.length === 0 ? (
+        {visibleEntries.length === 0 ? (
           <div className="p-10 text-center space-y-1">
             <p className="text-sm font-medium text-slate-900">
               No matching users in this view
@@ -283,7 +809,9 @@ export function TeamAccessView({
                 ? 'Users appear here once they complete their first sign-in to the portal.'
                 : viewFilter === 'never_signed_in'
                   ? 'All active user accounts have signed in at least once.'
-                  : 'Switch filter tabs or clear your search query to view other accounts.'}
+                  : viewFilter === 'agents_new'
+                    ? 'Onboarded and signed-up agents appear here so Admins can assign their portal roles.'
+                    : 'Switch filter tabs or clear your search query to view other accounts.'}
             </p>
           </div>
         ) : (
@@ -296,7 +824,9 @@ export function TeamAccessView({
                   <th className="px-4 py-3 text-left font-medium">
                     First Sign-In Flag
                   </th>
-                  <th className="px-4 py-3 text-left font-medium">Role</th>
+                  <th className="px-4 py-3 text-left font-medium">
+                    Role &amp; Team Scope
+                  </th>
                   <th className="px-4 py-3 text-left font-medium">
                     Last Sign-In
                   </th>
@@ -304,33 +834,241 @@ export function TeamAccessView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {visibleUsers.map((u) => {
-                  const draft = roleDrafts[u.uid] || {
-                    role: u.role,
-                    teamLeaderName: u.teamLeaderName || '',
+                {visibleEntries.map((entry) => {
+                  const roleTheme = getUserRoleTheme(entry.role);
+                  const draft = roleDrafts[entry.entryKey] || {
+                    role: entry.role,
+                    teamLeaderName: entry.teamLeaderName,
                   };
-                  const status = getEffectiveStatus(u);
-                  const signedInOnce = hasEverSignedIn(u);
-                  const firstSignInTs = u.firstSignInAt || u.lastSignInAt;
-                  const isBootstrappedSuper = isPrimarySuperUserAccount(u);
-                  const isLockedSuper =
-                    isBootstrappedSuper && u.role === 'super_user';
+                  const effectiveLeaderChoices = Array.from(
+                    new Set(
+                      [
+                        ...leaderChoices,
+                        entry.displayName,
+                        draft.teamLeaderName,
+                      ].filter(Boolean),
+                    ),
+                  );
+
+                  const isBusy =
+                    savingKey === entry.entryKey ||
+                    (entry.kind === 'user' &&
+                      (statusBusyUid === entry.user.uid ||
+                        deletingUid === entry.user.uid));
+
+                  if (entry.kind === 'pending_admin') {
+                    return (
+                      <tr key={entry.entryKey} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 ${roleTheme.avatarBg}`}
+                            >
+                              {getInitials(entry.displayName, entry.subtitle)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="font-medium text-slate-900 truncate">
+                                  {entry.displayName}
+                                </p>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium rounded border ${roleTheme.rowAccent}`}
+                                >
+                                  Admin
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 truncate">
+                                {entry.subtitle}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                            <Clock className="w-3.5 h-3.5" />
+                            Bootstrapped
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                            <Clock className="w-3 h-3" />
+                            Never Signed In
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-slate-600">
+                          Admin (Auto-assigned on first login)
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono text-slate-400 whitespace-nowrap">
+                          Awaiting first login
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <span className="px-2 py-1 text-[11px] text-slate-400">
+                            Protected
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  if (
+                    entry.kind === 'unlinked_agent' ||
+                    entry.kind === 'unlinked_leader'
+                  ) {
+                    const hasDraftChange =
+                      draft.role !== entry.role ||
+                      (draft.role === 'team_leader' &&
+                        draft.teamLeaderName !== entry.teamLeaderName);
+
+                    return (
+                      <tr
+                        key={entry.entryKey}
+                        className="hover:bg-slate-50/70 bg-slate-50/30"
+                      >
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold shrink-0 ${roleTheme.avatarBg}`}
+                            >
+                              {getInitials(entry.displayName, entry.subtitle)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="font-medium text-slate-900 truncate">
+                                  {entry.displayName}
+                                </p>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 text-[11px] font-medium rounded border ${roleTheme.rowAccent}`}
+                                >
+                                  {roleTheme.label}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-500 truncate">
+                                {entry.subtitle}
+                              </p>
+                              {entry.kind === 'unlinked_agent' && (
+                                <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                                  {entry.agentMeta}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                            <Clock className="w-3.5 h-3.5" />
+                            Directory Record
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+                            No Portal Login Yet
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-col gap-1.5 min-w-[170px]">
+                            <select
+                              value={draft.role}
+                              disabled={isBusy}
+                              aria-label={`Assign role for ${entry.displayName}`}
+                              onChange={(e) => {
+                                const nextRole = e.target.value as UserRole;
+                                setRoleDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.entryKey]: {
+                                    role: nextRole,
+                                    teamLeaderName:
+                                      nextRole === 'team_leader'
+                                        ? prev[entry.entryKey]?.teamLeaderName ||
+                                          resolveDefaultTeamLeader(entry)
+                                        : '',
+                                  },
+                                }));
+                              }}
+                              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            >
+                              {actorIsSuper && (
+                                <option value="super_user">Super User</option>
+                              )}
+                              <option value="admin">Admin</option>
+                              <option value="team_leader">Team Leader</option>
+                              <option value="agent">Agent</option>
+                            </select>
+
+                            {draft.role === 'team_leader' && (
+                              <select
+                                value={draft.teamLeaderName}
+                                disabled={isBusy}
+                                aria-label={`Team leader scope for ${entry.displayName}`}
+                                onChange={(e) => {
+                                  const nextLeader = e.target.value;
+                                  setRoleDrafts((prev) => ({
+                                    ...prev,
+                                    [entry.entryKey]: {
+                                      role: draft.role,
+                                      teamLeaderName: nextLeader,
+                                    },
+                                  }));
+                                }}
+                                className="px-2.5 py-1.5 text-xs border border-amber-200 rounded-lg bg-amber-50/40 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              >
+                                <option value="">Select Team Scope...</option>
+                                {effectiveLeaderChoices.map((leader) => (
+                                  <option key={leader} value={leader}>
+                                    {leader}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs font-mono text-slate-400 whitespace-nowrap">
+                          Not provisioned
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleProvisionDirectoryEntry(entry)}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                              hasDraftChange
+                                ? 'text-white bg-[#0812B8] hover:bg-[#060E94]'
+                                : 'text-[#0812B8] bg-blue-50 border border-blue-200 hover:bg-blue-100'
+                            }`}
+                          >
+                            {savingKey === entry.entryKey
+                              ? 'Creating...'
+                              : 'Create Login & Assign'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  const u = entry.user;
+                  const status = entry.status;
+                  const isBootstrappedAdminAccount =
+                    ADMIN_ACTIVATION_EMAILS.includes(
+                      (u.email || '').trim().toLowerCase(),
+                    );
+                  const isLockedSuper = u.role === 'super_user' && !actorIsSuper;
                   const isProtected =
                     u.uid === actor.uid ||
-                    isBootstrappedSuper ||
-                    (!actorIsSuper && isAdminOrSuper(u.role));
-                  const canEditRole =
-                    !isLockedSuper &&
-                    (actorIsSuper || !isAdminOrSuper(u.role));
-                  const isBusy =
-                    savingUid === u.uid ||
-                    statusBusyUid === u.uid ||
-                    deletingUid === u.uid;
-                  const roleTheme = getUserRoleTheme(u.role);
+                    isBootstrappedAdminAccount ||
+                    (!actorIsSuper && u.role === 'super_user');
+                  const canEditRole = u.uid !== actor.uid && !isLockedSuper;
+                  const canDeleteAccount =
+                    !isProtected &&
+                    (actorIsSuper ||
+                      u.role === 'agent' ||
+                      u.role === 'team_leader');
+                  const hasRoleChanges =
+                    draft.role !== u.role ||
+                    (draft.role === 'team_leader' &&
+                      draft.teamLeaderName !== (u.teamLeaderName || ''));
 
                   return (
                     <tr
-                      key={u.uid}
+                      key={entry.entryKey}
                       className={`hover:bg-slate-50/70 ${
                         status !== 'active' ? 'bg-slate-50/40' : ''
                       }`}
@@ -345,7 +1083,7 @@ export function TeamAccessView({
                             {getInitials(u.displayName, u.email)}
                           </div>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
                               <p className="font-medium text-slate-900 truncate">
                                 {u.displayName}
                               </p>
@@ -358,6 +1096,11 @@ export function TeamAccessView({
                             <p className="text-xs text-slate-500 truncate">
                               {u.email}
                             </p>
+                            {entry.agentMeta && (
+                              <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                                {entry.agentMeta}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -382,15 +1125,15 @@ export function TeamAccessView({
                       </td>
 
                       <td className="px-4 py-3 whitespace-nowrap">
-                        {signedInOnce ? (
+                        {entry.hasSignedIn ? (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200">
                               <UserCheck className="w-3 h-3" />
                               Signed In
                             </span>
-                            {firstSignInTs ? (
+                            {entry.firstSignInAt ? (
                               <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                                1st: {formatTimestamp(firstSignInTs)}
+                                1st: {formatTimestamp(entry.firstSignInAt)}
                               </p>
                             ) : null}
                           </div>
@@ -403,37 +1146,66 @@ export function TeamAccessView({
                       </td>
 
                       <td className="px-4 py-3">
-                        <select
-                          value={draft.role}
-                          disabled={!canEditRole || isBusy}
-                          onChange={(e) => {
-                            const nextRole = e.target.value as UserRole;
-                            setRoleDrafts((prev) => ({
-                              ...prev,
-                              [u.uid]: {
-                                role: nextRole,
-                                teamLeaderName: '',
-                              },
-                            }));
-                          }}
-                          className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          {(actorIsSuper || draft.role === 'super_user') && (
-                            <option
-                              value="super_user"
-                              disabled={!actorIsSuper}
+                        <div className="flex flex-col gap-1.5 min-w-[170px]">
+                          <select
+                            value={draft.role}
+                            disabled={!canEditRole || isBusy}
+                            aria-label={`Assign role for ${u.displayName || u.email}`}
+                            onChange={(e) => {
+                              const nextRole = e.target.value as UserRole;
+                              setRoleDrafts((prev) => ({
+                                ...prev,
+                                [entry.entryKey]: {
+                                  role: nextRole,
+                                  teamLeaderName:
+                                    nextRole === 'team_leader'
+                                      ? prev[entry.entryKey]?.teamLeaderName ||
+                                        resolveDefaultTeamLeader(entry)
+                                      : '',
+                                },
+                              }));
+                            }}
+                            className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white disabled:bg-slate-50 disabled:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            {(actorIsSuper || draft.role === 'super_user') && (
+                              <option
+                                value="super_user"
+                                disabled={!actorIsSuper}
+                              >
+                                Super User
+                              </option>
+                            )}
+                            <option value="admin">Admin</option>
+                            <option value="team_leader">Team Leader</option>
+                            <option value="agent">Agent</option>
+                          </select>
+
+                          {draft.role === 'team_leader' && (
+                            <select
+                              value={draft.teamLeaderName}
+                              disabled={!canEditRole || isBusy}
+                              aria-label={`Team leader scope for ${u.displayName || u.email}`}
+                              onChange={(e) => {
+                                const nextLeader = e.target.value;
+                                setRoleDrafts((prev) => ({
+                                  ...prev,
+                                  [entry.entryKey]: {
+                                    role: draft.role,
+                                    teamLeaderName: nextLeader,
+                                  },
+                                }));
+                              }}
+                              className="px-2.5 py-1.5 text-xs border border-amber-200 rounded-lg bg-amber-50/40 text-slate-800 disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
                             >
-                              Super User
-                            </option>
+                              <option value="">Select Team Scope...</option>
+                              {effectiveLeaderChoices.map((leader) => (
+                                <option key={leader} value={leader}>
+                                  {leader}
+                                </option>
+                              ))}
+                            </select>
                           )}
-                          {(actorIsSuper || draft.role === 'admin') && (
-                            <option value="admin" disabled={!actorIsSuper}>
-                              Admin
-                            </option>
-                          )}
-                          <option value="team_leader">Team Leader</option>
-                          <option value="agent">Agent</option>
-                        </select>
+                        </div>
                       </td>
 
                       <td className="px-4 py-3 text-xs font-mono tabular-nums whitespace-nowrap">
@@ -458,18 +1230,24 @@ export function TeamAccessView({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => handleSaveUser(u)}
-                              className="px-2.5 py-1.5 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                              onClick={() => void handleSaveExistingUser(entry)}
+                              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                                hasRoleChanges
+                                  ? 'text-white bg-[#0812B8] hover:bg-[#060E94]'
+                                  : 'text-slate-700 bg-slate-100 hover:bg-slate-200'
+                              }`}
                             >
-                              {savingUid === u.uid ? 'Saving...' : 'Save Role'}
+                              {savingKey === entry.entryKey
+                                ? 'Saving...'
+                                : hasRoleChanges
+                                  ? 'Assign Role'
+                                  : 'Save Role'}
                             </button>
                           )}
 
                           {isProtected ? (
                             <span className="px-2 py-1 text-[11px] text-slate-400">
-                              {!actorIsSuper && isAdminOrSuper(u.role)
-                                ? 'Super User Only'
-                                : 'Protected'}
+                              {isLockedSuper ? 'Super User Only' : 'Protected'}
                             </span>
                           ) : (
                             <>
@@ -478,7 +1256,7 @@ export function TeamAccessView({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() =>
-                                    handleStatusChange(u, 'disabled')
+                                    void handleStatusChange(u, 'disabled')
                                   }
                                   title="Disable user access"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -491,7 +1269,7 @@ export function TeamAccessView({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() =>
-                                    handleStatusChange(u, 'active')
+                                    void handleStatusChange(u, 'active')
                                   }
                                   title="Restore active user access"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -510,7 +1288,7 @@ export function TeamAccessView({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() =>
-                                    handleStatusChange(u, 'archived')
+                                    void handleStatusChange(u, 'archived')
                                   }
                                   title="Archive user account"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
@@ -520,12 +1298,12 @@ export function TeamAccessView({
                                 </button>
                               )}
 
-                              {actorIsSuper && (
+                              {canDeleteAccount && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => setDeleteTarget(u)}
-                                  title="Delete user account (Super User)"
+                                  title="Delete user account"
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -545,7 +1323,122 @@ export function TeamAccessView({
         )}
       </div>
 
-      {deleteTarget && actorIsSuper && (
+      {/* Add User / Assign Role Modal */}
+      {addModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-slate-900">
+                <UserPlus className="w-4 h-4 text-[#0812B8] shrink-0" />
+                <h3 className="text-sm font-semibold">
+                  Create User &amp; Assign Role
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={creatingUser}
+                onClick={() => setAddModalOpen(false)}
+                aria-label="Close add user modal"
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateNewUser} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Full Name <span className="text-red-600">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={newDisplayName}
+                  onChange={(e) => setNewDisplayName(e.target.value)}
+                  placeholder="e.g. Innocent Chauke"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Portal Username or Email (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={newLoginOrEmail}
+                  onChange={(e) => setNewLoginOrEmail(e.target.value)}
+                  placeholder="Auto-generated from name if left blank"
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Assigned Role <span className="text-red-600">*</span>
+                </label>
+                <select
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as UserRole)}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  {actorIsSuper && <option value="super_user">Super User</option>}
+                  <option value="admin">Admin</option>
+                  <option value="team_leader">Team Leader</option>
+                  <option value="agent">Agent</option>
+                </select>
+              </div>
+
+              {newRole === 'team_leader' && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Team Leader Scope <span className="text-red-600">*</span>
+                  </label>
+                  <select
+                    value={newTeamLeaderName}
+                    onChange={(e) => setNewTeamLeaderName(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  >
+                    <option value="">Select Team Scope...</option>
+                    {Array.from(
+                      new Set(
+                        [...leaderChoices, newDisplayName.trim()].filter(Boolean),
+                      ),
+                    ).map((leader) => (
+                      <option key={leader} value={leader}>
+                        {leader}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={creatingUser}
+                  onClick={() => setAddModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingUser}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0812B8] hover:bg-[#060E94] disabled:opacity-60 rounded-lg cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{creatingUser ? 'Creating...' : 'Create & Assign Role'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
@@ -589,7 +1482,7 @@ export function TeamAccessView({
               <button
                 type="button"
                 disabled={deletingUid !== null}
-                onClick={handleConfirmDelete}
+                onClick={() => void handleConfirmDelete()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 disabled:opacity-60 rounded-lg cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
