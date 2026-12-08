@@ -22,6 +22,8 @@ const ACTION_LABELS: Record<AuditActionType, string> = {
   role_updated: 'Access Role Updated',
   user_status_updated: 'User Status Updated',
   invite_claimed: 'Role Invite Claimed',
+  change_request_created: 'Change Request Submitted',
+  change_request_resolved: 'Change Request Resolved',
 };
 
 export function AuditTrailView({ auditLogs }: AuditTrailViewProps) {

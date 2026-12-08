@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -107,6 +107,8 @@ function isPhoneNumberOver100M(raw: string): boolean {
   return Number(cleaned) > 100_000_000;
 }
 
+const EMPTY_AGENTS: AgentRecord[] = [];
+
 export function AgentFormModal({
   mode,
   initialAgent,
@@ -117,7 +119,7 @@ export function AgentFormModal({
   inviteId,
   initialTeamLeader = '',
   initialGeographicArea = '',
-  allAgents = [],
+  allAgents = EMPTY_AGENTS,
   onClose,
   onSuccess,
   onSubmitted,
@@ -366,6 +368,15 @@ export function AgentFormModal({
   const [expandedPhoto, setExpandedPhoto] =
     useState<ExpandedPhotoTarget | null>(null);
   const [showFinalConfirm, setShowFinalConfirm] = useState(false);
+  const errorRef = useRef<HTMLDivElement>(null);
+  const allAgentsRef = useRef(allAgents);
+  allAgentsRef.current = allAgents;
+
+  useEffect(() => {
+    if (error) {
+      errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [error]);
 
   const resolvedCountryOfBirth =
     countryOfBirthSelect === 'Other'
@@ -390,7 +401,7 @@ export function AgentFormModal({
     const timer = window.setTimeout(() => {
       void checkDuplicateIdentity(cleanId, firstName, surname, {
         excludeAgentId: initialAgent?.agentId,
-        allAgents,
+        allAgents: allAgentsRef.current,
       })
         .then((res) => {
           if (!active) return;
@@ -407,13 +418,7 @@ export function AgentFormModal({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [
-    idPassportNumber,
-    firstName,
-    surname,
-    initialAgent?.agentId,
-    allAgents,
-  ]);
+  }, [idPassportNumber, firstName, surname, initialAgent?.agentId]);
 
   useEffect(() => {
     if (isEdit) return;
@@ -669,9 +674,17 @@ export function AgentFormModal({
       onClose?.();
     } catch (err) {
       setShowFinalConfirm(false);
-      setError(
-        err instanceof Error ? err.message : 'Failed to save agent record.',
-      );
+      let displayError =
+        err instanceof Error ? err.message : 'Failed to save agent record.';
+      try {
+        const parsed = JSON.parse(displayError) as { error?: string };
+        if (parsed && typeof parsed.error === 'string' && parsed.error) {
+          displayError = parsed.error;
+        }
+      } catch {
+        // Not a JSON-encoded Firestore error payload
+      }
+      setError(displayError);
     } finally {
       setSubmitting(false);
     }
@@ -897,7 +910,7 @@ export function AgentFormModal({
         surname,
         {
           excludeAgentId: initialAgent?.agentId,
-          allAgents,
+          allAgents: allAgentsRef.current,
         },
       );
       setDuplicateIdentityResult(dupId);
@@ -908,6 +921,13 @@ export function AgentFormModal({
         );
         return;
       }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify identity details. Please try again.',
+      );
+      return;
     } finally {
       setCheckingDuplicateIdentity(false);
     }
@@ -932,6 +952,13 @@ export function AgentFormModal({
           );
           return;
         }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to verify banking details. Please try again.',
+        );
+        return;
       } finally {
         setCheckingDuplicateBank(false);
       }
@@ -2045,7 +2072,11 @@ export function AgentFormModal({
       </section>
 
       {error && (
-        <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">
+        <div
+          ref={errorRef}
+          role="alert"
+          className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700"
+        >
           {error}
         </div>
       )}

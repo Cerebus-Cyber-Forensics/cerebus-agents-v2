@@ -883,7 +883,9 @@
             "payment_rejected",
             "role_updated",
             "user_status_updated",
-            "invite_claimed"
+            "invite_claimed",
+            "change_request_created",
+            "change_request_resolved"
           ],
           "maxLength": 40
         },
@@ -1124,6 +1126,259 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SignupDetails": {
+      "title": "SignupDetails",
+      "description": "Role-restricted onboarding signup credentials and registration metadata visible only to Super Users and the assigned Team Leader.",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string",
+          "description": "Parent agent document identifier.",
+          "maxLength": 140,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the agent portal login.",
+          "maxLength": 128
+        },
+        "cerebusAgentCode": {
+          "type": "string",
+          "description": "Assigned Cerebus agent code.",
+          "maxLength": 40
+        },
+        "cerebusTeamLeader": {
+          "type": "string",
+          "description": "Assigned team leader name for scoped visibility.",
+          "maxLength": 120
+        },
+        "geographicArea": {
+          "type": "string",
+          "description": "Sales area assigned at signup.",
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Agent full name at signup.",
+          "maxLength": 200
+        },
+        "emailAddress": {
+          "type": "string",
+          "format": "email",
+          "description": "Primary personal email submitted at signup.",
+          "maxLength": 200
+        },
+        "cellphoneNumber": {
+          "type": "string",
+          "description": "Primary cellphone number submitted at signup.",
+          "maxLength": 40
+        },
+        "loginUsername": {
+          "type": "string",
+          "description": "Agent portal login username chosen or generated at signup.",
+          "maxLength": 120
+        },
+        "authEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Resolved Firebase Auth login email for the agent portal account.",
+          "maxLength": 200
+        },
+        "initialTempPassword": {
+          "type": "string",
+          "description": "One-time temporary password generated during onboarding.",
+          "maxLength": 120
+        },
+        "signupSource": {
+          "type": "string",
+          "description": "Onboarding channel used to register the agent.",
+          "enum": ["public_signup", "self_signup", "staff_onboarded"],
+          "maxLength": 32
+        },
+        "inviteId": {
+          "type": "string",
+          "description": "Optional invite ID used at registration.",
+          "maxLength": 128
+        },
+        "submittedByName": {
+          "type": "string",
+          "description": "Name of the person who submitted the registration.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of signup."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "agentId",
+        "ownerUid",
+        "cerebusAgentCode",
+        "cerebusTeamLeader",
+        "geographicArea",
+        "fullName",
+        "emailAddress",
+        "cellphoneNumber",
+        "loginUsername",
+        "authEmail",
+        "signupSource",
+        "submittedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChangeRequest": {
+      "title": "ChangeRequest",
+      "description": "Structured change request submitted by an Admin for Super User review and execution (agent personal info, user role, or removal).",
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "description": "Unique change request identifier.",
+          "maxLength": 140,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "description": "Type of requested administrative change.",
+          "enum": ["personal_info", "user_role", "user_removal", "agent_removal", "other"],
+          "maxLength": 32
+        },
+        "status": {
+          "type": "string",
+          "description": "Approval workflow status.",
+          "enum": ["pending", "approved", "rejected"],
+          "maxLength": 32
+        },
+        "targetType": {
+          "type": "string",
+          "description": "Target entity type.",
+          "enum": ["agent", "user"],
+          "maxLength": 16
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Target agentId or user uid.",
+          "maxLength": 140
+        },
+        "targetCode": {
+          "type": "string",
+          "description": "Target Cerebus agent code or ACCESS.",
+          "maxLength": 40
+        },
+        "targetName": {
+          "type": "string",
+          "description": "Display name of the target agent or user.",
+          "maxLength": 200
+        },
+        "targetEmail": {
+          "type": "string",
+          "description": "Email address of the target agent or user.",
+          "maxLength": 200
+        },
+        "cerebusTeamLeader": {
+          "type": "string",
+          "description": "Associated Cerebus team leader or Operations.",
+          "maxLength": 120
+        },
+        "fieldSummary": {
+          "type": "string",
+          "description": "Short summary of fields or role/status targeted.",
+          "maxLength": 200
+        },
+        "requestedChanges": {
+          "type": "string",
+          "description": "Detailed requested changes and proposed values.",
+          "maxLength": 1000
+        },
+        "reason": {
+          "type": "string",
+          "description": "Justification for the requested change.",
+          "maxLength": 500
+        },
+        "requestedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the requester.",
+          "maxLength": 128
+        },
+        "requestedByName": {
+          "type": "string",
+          "description": "Display name of the requester.",
+          "maxLength": 120
+        },
+        "requestedByEmail": {
+          "type": "string",
+          "description": "Email address of the requester.",
+          "maxLength": 200
+        },
+        "requestedByRole": {
+          "type": "string",
+          "description": "Role of the requester.",
+          "enum": ["super_user", "admin", "team_leader", "agent"],
+          "maxLength": 32
+        },
+        "resolvedByUid": {
+          "type": "string",
+          "description": "UID of the Super User who resolved the request.",
+          "maxLength": 128
+        },
+        "resolvedByName": {
+          "type": "string",
+          "description": "Display name of the Super User who resolved the request.",
+          "maxLength": 120
+        },
+        "resolvedAt": {
+          "type": "string",
+          "description": "ISO timestamp string when resolved.",
+          "maxLength": 40
+        },
+        "resolutionNotes": {
+          "type": "string",
+          "description": "Super User resolution notes.",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "requestId",
+        "category",
+        "status",
+        "targetType",
+        "targetId",
+        "targetCode",
+        "targetName",
+        "targetEmail",
+        "cerebusTeamLeader",
+        "fieldSummary",
+        "requestedChanges",
+        "reason",
+        "requestedByUid",
+        "requestedByName",
+        "requestedByEmail",
+        "requestedByRole",
+        "resolvedByUid",
+        "resolvedByName",
+        "resolvedAt",
+        "resolutionNotes",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1162,6 +1417,14 @@
     "/signup_invites/{inviteId}": {
       "schema": { "$ref": "#/entities/SignupInvite" },
       "description": "Role-linked signup invitations created by Super Users, Admins, or Team Leaders."
+    },
+    "/signup_details/{agentId}": {
+      "schema": { "$ref": "#/entities/SignupDetails" },
+      "description": "Role-restricted agent signup credentials and registration metadata scoped to Super Users and the agent's Team Leader."
+    },
+    "/change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/ChangeRequest" },
+      "description": "Admin-submitted change requests reviewed and actioned exclusively by Super Users."
     }
   }
 }

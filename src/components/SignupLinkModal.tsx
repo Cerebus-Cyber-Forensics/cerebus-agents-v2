@@ -97,7 +97,7 @@ export function SignupLinkModal({ onClose, onToast }: SignupLinkModalProps) {
           </div>
 
           <p className="text-xs text-slate-500 leading-relaxed">
-            Anyone using this link completes onboarding with standard access. Administrators and Super Users can adjust their role later under <span className="font-medium text-slate-700">Team Access</span>.
+            Anyone using this link completes onboarding with standard access. Super Users can adjust their role later under <span className="font-medium text-slate-700">Team Access</span> (Admins can submit a Change Request).
           </p>
         </div>
       </div>

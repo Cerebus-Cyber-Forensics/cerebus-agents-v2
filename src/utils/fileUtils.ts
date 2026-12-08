@@ -24,6 +24,10 @@ export async function processUploadFile(
     return compressed;
   }
 
+  if (file.size <= 0) {
+    throw new Error(`PDF "${file.name || 'file'}" is empty (0 bytes).`);
+  }
+
   if (file.size > 580000) {
     throw new Error(
       `PDF "${file.name}" is ${(file.size / 1024).toFixed(0)} KB. Please upload a PDF under 580 KB.`,
@@ -36,7 +40,7 @@ export async function processUploadFile(
   }
 
   return {
-    fileName: file.name.slice(0, 200),
+    fileName: (file.name.trim() || 'document.pdf').slice(0, 200),
     mimeType: file.type || 'application/pdf',
     fileSize: file.size,
     dataUrl,
@@ -141,9 +145,9 @@ async function compressImageToDataUrl(
       }
 
       resolve({
-        fileName: file.name.slice(0, 200),
+        fileName: (file.name.trim() || 'image.jpg').slice(0, 200),
         mimeType: 'image/jpeg',
-        fileSize: Math.round((dataUrl.length * 3) / 4),
+        fileSize: Math.max(1, Math.round((dataUrl.length * 3) / 4)),
         dataUrl,
       });
     };

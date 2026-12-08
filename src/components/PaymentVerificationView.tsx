@@ -14,6 +14,7 @@ import {
 } from '../services/ledgerService';
 import {
   AgentRecord,
+  isPrimarySuperUserAccount,
   isSuperUser,
   MonthlyConfirmation,
   UserAccount,
@@ -78,8 +79,8 @@ export function PaymentVerificationView({
   const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const actorIsSuper = isSuperUser(actor.role);
-  const actorIsAdminOnly = actor.role === 'admin';
+  const actorIsSuper = isSuperUser(actor.role) || isPrimarySuperUserAccount(actor);
+  const actorIsAdminOnly = actor.role === 'admin' && !isPrimarySuperUserAccount(actor);
 
   const cycleConfs = useMemo(
     () =>

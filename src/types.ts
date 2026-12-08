@@ -61,7 +61,9 @@ export type AuditActionType =
   | 'payment_rejected'
   | 'role_updated'
   | 'user_status_updated'
-  | 'invite_claimed';
+  | 'invite_claimed'
+  | 'change_request_created'
+  | 'change_request_resolved';
 
 export interface UserAccount {
   uid: string;
@@ -474,6 +476,7 @@ export const OFFICIAL_TEAM_LEADERS = [
   'Innocent Chauke',
   'John Busimbe',
   'Munyaradzi Dendere',
+  'Cerebus TL',
 ] as const;
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'sikhosana.ts@gmail.com';
@@ -507,3 +510,60 @@ export interface CreateAgentResult {
   agentId: string;
   credentials: GeneratedAgentCredentials | null;
 }
+
+export type SignupSource = 'public_signup' | 'self_signup' | 'staff_onboarded';
+
+export interface SignupDetailsRecord {
+  agentId: string;
+  ownerUid: string;
+  cerebusAgentCode: string;
+  cerebusTeamLeader: string;
+  geographicArea: string;
+  fullName: string;
+  emailAddress: string;
+  cellphoneNumber: string;
+  loginUsername: string;
+  authEmail: string;
+  initialTempPassword?: string;
+  signupSource: SignupSource;
+  inviteId?: string;
+  submittedByName: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export type ChangeRequestCategory =
+  | 'personal_info'
+  | 'user_role'
+  | 'user_removal'
+  | 'agent_removal'
+  | 'other';
+
+export type ChangeRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ChangeRequestRecord {
+  requestId: string;
+  category: ChangeRequestCategory;
+  status: ChangeRequestStatus;
+  targetType: 'agent' | 'user';
+  targetId: string;
+  targetCode: string;
+  targetName: string;
+  targetEmail: string;
+  cerebusTeamLeader: string;
+  fieldSummary: string;
+  requestedChanges: string;
+  reason: string;
+  requestedByUid: string;
+  requestedByName: string;
+  requestedByEmail: string;
+  requestedByRole: UserRole;
+  resolvedByUid: string;
+  resolvedByName: string;
+  resolvedAt: string;
+  resolutionNotes: string;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+

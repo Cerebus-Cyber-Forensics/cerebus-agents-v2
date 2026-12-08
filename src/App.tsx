@@ -12,7 +12,10 @@ import {
   Contrast,
   Copy,
   ExternalLink,
+  FileEdit,
+  FileText,
   History,
+  KeyRound,
   LayoutDashboard,
   Link2,
   LogOut,
@@ -26,10 +29,13 @@ import {
 } from 'lucide-react';
 import { AgentDossierDrawer } from './components/AgentDossierDrawer';
 import { AgentFormModal } from './components/AgentFormModal';
+import { AgentSignupDetailsModal } from './components/AgentSignupDetailsModal';
 import { AgentsDirectoryView } from './components/AgentsDirectoryView';
 import { AgentSelfServiceView } from './components/AgentSelfServiceView';
 import { AuditTrailView } from './components/AuditTrailView';
 import { CerebusLoader } from './components/CerebusLoader';
+import { ChangeRequestModal } from './components/ChangeRequestModal';
+import { ChangeRequestsView } from './components/ChangeRequestsView';
 import { DocumentPreviewModal } from './components/DocumentPreviewModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InviteSignupPortal } from './components/InviteSignupPortal';
@@ -41,6 +47,7 @@ import {
   ExpandedPhotoTarget,
   PhotoLightboxModal,
 } from './components/PhotoLightboxModal';
+import { SignupDetailsView } from './components/SignupDetailsView';
 import { SignupLinkModal } from './components/SignupLinkModal';
 import { TeamAccessView } from './components/TeamAccessView';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -53,10 +60,14 @@ import {
   ADMIN_ACTIVATION_EMAILS,
   AgentRecord,
   AuditLogEntry,
+  ChangeRequestCategory,
+  ChangeRequestRecord,
   isAdminOrSuper,
+  isPrimarySuperUserAccount,
   isSuperUser,
   MonthlyConfirmation,
   OFFICIAL_TEAM_LEADERS,
+  SignupDetailsRecord,
   UserAccount,
 } from './types';
 import { getCurrentCycleMonth } from './utils/cycleUtils';
@@ -68,7 +79,14 @@ import {
   getStoredThemeMode,
 } from './utils/themeUtils';
 
-type NavView = 'overview' | 'agents' | 'verify' | 'audit' | 'access';
+type NavView =
+  | 'overview'
+  | 'agents'
+  | 'verify'
+  | 'signup_details'
+  | 'change_requests'
+  | 'audit'
+  | 'access';
 
 function LedgerDashboard() {
   const isInviteSignupMode = useMemo(() => {
@@ -88,6 +106,10 @@ function LedgerDashboard() {
   const [confirmations, setConfirmations] = useState<MonthlyConfirmation[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [platformUsers, setPlatformUsers] = useState<UserAccount[]>([]);
+  const [signupDetails, setSignupDetails] = useState<SignupDetailsRecord[]>([]);
+  const [changeRequests, setChangeRequests] = useState<ChangeRequestRecord[]>(
+    [],
+  );
   const [dataLoading, setDataLoading] = useState(true);
   const [cleanupChecked, setCleanupChecked] = useState(false);
   const [registriesSynced, setRegistriesSynced] = useState(false);
@@ -103,6 +125,8 @@ function LedgerDashboard() {
 
   // Modal & Drawer states
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const [signupDetailsAgent, setSignupDetailsAgent] =
+    useState<AgentRecord | null>(null);
   const [formModal, setFormModal] = useState<{
     mode: 'create' | 'edit';
     agent?: AgentRecord | null;
@@ -119,6 +143,11 @@ function LedgerDashboard() {
   const [expandedPhoto, setExpandedPhoto] =
     useState<ExpandedPhotoTarget | null>(null);
   const [signupLinkOpen, setSignupLinkOpen] = useState(false);
+  const [changeRequestModal, setChangeRequestModal] = useState<{
+    category?: ChangeRequestCategory;
+    agent?: AgentRecord | null;
+    user?: UserAccount | null;
+  } | null>(null);
   const [sendingVerification, setSendingVerification] = useState(false);
 
   const showToast = (msg: string) => {
@@ -156,6 +185,8 @@ function LedgerDashboard() {
         setConfirmations([]);
         setAuditLogs([]);
         setPlatformUsers([]);
+        setSignupDetails([]);
+        setChangeRequests([]);
         setAuthReady(true);
         setDataLoading(false);
         return;
@@ -189,6 +220,8 @@ function LedgerDashboard() {
       setConfirmations([]);
       setAuditLogs([]);
       setPlatformUsers([]);
+      setSignupDetails([]);
+      setChangeRequests([]);
       setDataLoading(false);
     }
 
@@ -334,6 +367,45 @@ function LedgerDashboard() {
             setPlatformUsers(list);
           },
           (err) => reportListenerError(err, OperationType.LIST, 'users'),
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'change_requests'),
+          (snap) => {
+            setChangeRequests(
+              snap.docs.map((d) => d.data() as ChangeRequestRecord),
+            );
+          },
+          (err) =>
+            reportListenerError(err, OperationType.LIST, 'change_requests'),
+        ),
+      );
+    }
+
+    const userIsSuper =
+      isSuperUser(userAccount.role) || isPrimarySuperUserAccount(userAccount);
+    if (userIsSuper || userAccount.role === 'team_leader') {
+      const signupQuery = userIsSuper
+        ? collection(db, 'signup_details')
+        : query(
+            collection(db, 'signup_details'),
+            where(
+              'cerebusTeamLeader',
+              '==',
+              userAccount.teamLeaderName || '__unassigned__',
+            ),
+          );
+      unsubs.push(
+        onSnapshot(
+          signupQuery,
+          (snap) => {
+            setSignupDetails(
+              snap.docs.map((d) => d.data() as SignupDetailsRecord),
+            );
+          },
+          (err) =>
+            reportListenerError(err, OperationType.LIST, 'signup_details'),
         ),
       );
     }
@@ -507,12 +579,44 @@ function LedgerDashboard() {
     .join('')
     .toUpperCase();
 
+  const canViewSignupDetails =
+    isSuperUser(userAccount.role) ||
+    isPrimarySuperUserAccount(userAccount) ||
+    userAccount.role === 'team_leader';
+
+  const actorIsAdminOnly =
+    userAccount.role === 'admin' && !isPrimarySuperUserAccount(userAccount);
+  const pendingChangeRequestsCount = changeRequests.filter(
+    (r) => r.status === 'pending',
+  ).length;
+
   const navItems: { id: NavView; label: string; icon: typeof LayoutDashboard }[] =
     isStaff
       ? [
           { id: 'overview', label: 'Overview', icon: LayoutDashboard },
           { id: 'agents', label: 'Agents', icon: Users },
           { id: 'verify', label: 'Verify Payments', icon: ClipboardCheck },
+          ...(canViewSignupDetails
+            ? [
+                {
+                  id: 'signup_details' as const,
+                  label: 'Signup Details',
+                  icon: KeyRound,
+                },
+              ]
+            : []),
+          ...(isAdminOrSuper(userAccount.role)
+            ? [
+                {
+                  id: 'change_requests' as const,
+                  label:
+                    pendingChangeRequestsCount > 0
+                      ? `Change Requests (${pendingChangeRequestsCount})`
+                      : 'Change Requests',
+                  icon: FileEdit,
+                },
+              ]
+            : []),
           { id: 'audit', label: 'Audit Trail', icon: History },
           ...(isAdminOrSuper(userAccount.role)
             ? [{ id: 'access' as const, label: 'Team Access', icon: Shield }]
@@ -591,6 +695,25 @@ function LedgerDashboard() {
               );
             })}
           </nav>
+
+          {isStaff && (
+            <div className="px-3 pb-3">
+              <a
+                href="/guides/cerebus-team-leader-guide.pdf"
+                download="Cerebus-Team-Leader-Guide.pdf"
+                onClick={() => setNavDrawerOpen(false)}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-medium rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 hover:bg-amber-100/80 transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span className="truncate font-semibold">Team Leader Guide</span>
+                </span>
+                <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                  PDF
+                </span>
+              </a>
+            </div>
+          )}
 
           {/* Theme Setting inside Drawer */}
           <div className="px-4 py-3 border-t border-slate-200 space-y-2">
@@ -780,6 +903,32 @@ function LedgerDashboard() {
                 />
               )}
 
+              {activeView === 'signup_details' && canViewSignupDetails && (
+                <SignupDetailsView
+                  agents={agents}
+                  signupDetails={signupDetails}
+                  platformUsers={platformUsers}
+                  actor={userAccount}
+                  onViewSignupDetails={(agent) => setSignupDetailsAgent(agent)}
+                  onViewDossier={(agent) => setSelectedAgentId(agent.agentId)}
+                  onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+                  onToast={showToast}
+                />
+              )}
+
+              {activeView === 'change_requests' &&
+                isAdminOrSuper(userAccount.role) && (
+                  <ChangeRequestsView
+                    requests={changeRequests}
+                    actor={userAccount}
+                    onNewRequest={() =>
+                      setChangeRequestModal({ category: 'personal_info' })
+                    }
+                    onViewAgent={(agentId) => setSelectedAgentId(agentId)}
+                    onToast={showToast}
+                  />
+                )}
+
               {activeView === 'audit' && <AuditTrailView auditLogs={auditLogs} />}
 
               {activeView === 'access' && isAdminOrSuper(userAccount.role) && (
@@ -788,6 +937,12 @@ function LedgerDashboard() {
                   agents={agents}
                   actor={userAccount}
                   teamLeaderOptions={teamLeaderOptions}
+                  onRequestChange={({ category, user }) =>
+                    setChangeRequestModal({
+                      category,
+                      user: user || null,
+                    })
+                  }
                   onToast={showToast}
                 />
               )}
@@ -930,13 +1085,49 @@ function LedgerDashboard() {
           activeCycle={activeCycle}
           actor={userAccount}
           onClose={() => setSelectedAgentId(null)}
-          onEditPersonal={(agent) => setFormModal({ mode: 'edit', agent })}
+          onEditPersonal={(agent) => {
+            if (actorIsAdminOnly) {
+              setChangeRequestModal({ category: 'personal_info', agent });
+              return;
+            }
+            setFormModal({ mode: 'edit', agent });
+          }}
+          onRequestChange={(agent, category) =>
+            setChangeRequestModal({
+              category: category || 'personal_info',
+              agent,
+            })
+          }
           onConfirmBanking={(agent, cycleMonth, existingConf) =>
             setConfirmModal({ agent, cycleMonth, existingConf })
           }
           onPreviewDoc={(docId, title) => setPreviewDoc({ docId, title })}
           onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+          onViewSignupDetails={(agent) => setSignupDetailsAgent(agent)}
           onAgentDeleted={() => setSelectedAgentId(null)}
+          onToast={showToast}
+        />
+      )}
+
+      {signupDetailsAgent && canViewSignupDetails && (
+        <AgentSignupDetailsModal
+          agent={signupDetailsAgent}
+          signupDetail={
+            signupDetails.find(
+              (s) => s.agentId === signupDetailsAgent.agentId,
+            ) || null
+          }
+          linkedUser={
+            platformUsers.find(
+              (u) =>
+                u.uid === signupDetailsAgent.ownerUid ||
+                u.linkedAgentId === signupDetailsAgent.agentId,
+            ) || null
+          }
+          actor={userAccount}
+          onPreviewDoc={(docId, title) => setPreviewDoc({ docId, title })}
+          onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+          onClose={() => setSignupDetailsAgent(null)}
           onToast={showToast}
         />
       )}
@@ -981,6 +1172,19 @@ function LedgerDashboard() {
           actor={userAccount}
           onClose={() => setSignupLinkOpen(false)}
           onToast={showToast}
+        />
+      )}
+
+      {changeRequestModal && (
+        <ChangeRequestModal
+          actor={userAccount}
+          agents={agents}
+          users={platformUsers}
+          initialCategory={changeRequestModal.category}
+          initialAgent={changeRequestModal.agent}
+          initialUser={changeRequestModal.user}
+          onClose={() => setChangeRequestModal(null)}
+          onSuccess={showToast}
         />
       )}
 

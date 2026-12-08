@@ -5,8 +5,10 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileEdit,
   FileText,
   History,
+  KeyRound,
   Loader2,
   RotateCcw,
   ShieldCheck,
@@ -23,7 +25,9 @@ import {
 import {
   AgentRecord,
   AuditLogEntry,
+  ChangeRequestCategory,
   isAdminOrSuper,
+  isPrimarySuperUserAccount,
   isSuperUser,
   MonthlyConfirmation,
   UserAccount,
@@ -48,6 +52,10 @@ interface AgentDossierDrawerProps {
   actor: UserAccount;
   onClose: () => void;
   onEditPersonal: (agent: AgentRecord) => void;
+  onRequestChange?: (
+    agent: AgentRecord,
+    category?: ChangeRequestCategory,
+  ) => void;
   onConfirmBanking: (
     agent: AgentRecord,
     cycleMonth: string,
@@ -55,6 +63,7 @@ interface AgentDossierDrawerProps {
   ) => void;
   onPreviewDoc: (docId: string, title: string) => void;
   onExpandPhoto: (photo: ExpandedPhotoTarget) => void;
+  onViewSignupDetails?: (agent: AgentRecord) => void;
   onAgentDeleted?: () => void;
   onToast?: (message: string) => void;
 }
@@ -69,9 +78,11 @@ export function AgentDossierDrawer({
   actor,
   onClose,
   onEditPersonal,
+  onRequestChange,
   onConfirmBanking,
   onPreviewDoc,
   onExpandPhoto,
+  onViewSignupDetails,
   onAgentDeleted,
   onToast,
 }: AgentDossierDrawerProps) {
@@ -105,8 +116,14 @@ export function AgentDossierDrawer({
 
   const docsAdminConfirmed = Boolean(agent.docsAdminConfirmed);
   const docsSuperConfirmed = Boolean(agent.docsSuperConfirmed);
-  const actorIsAdminOnly = actor.role === 'admin';
-  const actorIsSuper = isSuperUser(actor.role);
+  const actorIsAdminOnly = actor.role === 'admin' && !isPrimarySuperUserAccount(actor);
+  const actorIsSuper = isSuperUser(actor.role) || isPrimarySuperUserAccount(actor);
+  const actorCanDeleteAgent = actorIsSuper;
+  const actorCanViewSignupDetails =
+    actorIsSuper ||
+    (actor.role === 'team_leader' &&
+      Boolean(actor.teamLeaderName) &&
+      actor.teamLeaderName === agent.cerebusTeamLeader);
   const hasAnyUploadedDoc = Boolean(
     agent.idDocId ||
       agent.contractDocId ||
@@ -181,7 +198,7 @@ export function AgentDossierDrawer({
   };
 
   const handleRemoveAgent = async () => {
-    if (!actorIsSuper || removingAgent) return;
+    if (!actorCanDeleteAgent || removingAgent) return;
     setRemoveError('');
     setRemovingAgent(true);
     try {
@@ -332,8 +349,8 @@ export function AgentDossierDrawer({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            {actorIsSuper && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {actorCanDeleteAgent && (
               <button
                 type="button"
                 onClick={() => {
@@ -346,14 +363,37 @@ export function AgentDossierDrawer({
                 Remove
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onEditPersonal(agent)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              Edit Info & Docs
-            </button>
+            {actorIsAdminOnly ? (
+              onRequestChange && (
+                <button
+                  type="button"
+                  onClick={() => onRequestChange(agent, 'personal_info')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileEdit className="w-3.5 h-3.5" />
+                  Request Change
+                </button>
+              )
+            ) : (
+              <button
+                type="button"
+                onClick={() => onEditPersonal(agent)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Edit Info & Docs
+              </button>
+            )}
+            {actorCanViewSignupDetails && onViewSignupDetails && (
+              <button
+                type="button"
+                onClick={() => onViewSignupDetails(agent)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0812B8] bg-white border border-blue-200 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                View Login Credentials
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -366,7 +406,7 @@ export function AgentDossierDrawer({
           </div>
         </div>
 
-        {confirmRemoveOpen && actorIsSuper && (
+        {confirmRemoveOpen && actorCanDeleteAgent && (
           <div className="px-6 py-3 bg-red-50 border-b border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-red-900">
               <p className="font-semibold">

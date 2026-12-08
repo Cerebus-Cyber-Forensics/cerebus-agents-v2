@@ -54,20 +54,39 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
+    function isUserAdmin(userData) {
+      return ('role' in userData) && (userData.role == 'admin' || userData.role == 'super_user');
+    }
+
+    function isUserSuperUser(userData) {
+      return ('role' in userData) && userData.role == 'super_user';
+    }
+
+    function isUserTeamLeaderFor(userData, leaderName) {
+      return ('role' in userData)
+        && userData.role == 'team_leader'
+        && ('teamLeaderName' in userData)
+        && userData.teamLeaderName == leaderName;
+    }
+
+    function isAdminOrLeaderUser(userData, leaderName) {
+      return isUserAdmin(userData) || isUserTeamLeaderFor(userData, leaderName);
+    }
+
     function isAdmin() {
-      return isBootstrappedAdmin() || (hasUserDoc() && ('role' in userDoc()) && (userDoc().role == 'admin' || userDoc().role == 'super_user'));
+      return isBootstrappedAdmin() || (hasUserDoc() && isUserAdmin(userDoc()));
     }
 
     function isSuperUser() {
-      return hasUserDoc() && ('role' in userDoc()) && userDoc().role == 'super_user';
+      return isBootstrappedAdmin() || (hasUserDoc() && isUserSuperUser(userDoc()));
     }
 
     function isTeamLeaderFor(leaderName) {
-      return hasUserDoc()
-        && ('role' in userDoc())
-        && userDoc().role == 'team_leader'
-        && ('teamLeaderName' in userDoc())
-        && userDoc().teamLeaderName == leaderName;
+      return hasUserDoc() && isUserTeamLeaderFor(userDoc(), leaderName);
+    }
+
+    function isAdminOrTeamLeaderFor(leaderName) {
+      return isBootstrappedAdmin() || (hasUserDoc() && isAdminOrLeaderUser(userDoc(), leaderName));
     }
 
     function isAgentRecordOwner(data) {
@@ -85,8 +104,16 @@ service cloud.firestore {
       );
     }
 
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isReqStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
     function isOptionalString(data, field, maxLen) {
-      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || isStr(data[field], maxLen);
     }
 
     function isOptionalBool(data, field) {
@@ -97,17 +124,26 @@ service cloud.firestore {
       return !(field in data) || data[field] is timestamp;
     }
 
+    function agentExists(agentId) {
+      return exists(/databases/$(database)/documents/agents/$(agentId));
+    }
+
+    function agentDoc(agentId) {
+      return get(/databases/$(database)/documents/agents/$(agentId)).data;
+    }
+
     function isNewAgentBatchCreate(agentId) {
       return !exists(/databases/$(database)/documents/agents/$(agentId))
         && existsAfter(/databases/$(database)/documents/agents/$(agentId));
     }
 
-    function agentExistsAfter(agentId) {
-      return existsAfter(/databases/$(database)/documents/agents/$(agentId));
-    }
-
-    function agentDataAfter(agentId) {
-      return getAfter(/databases/$(database)/documents/agents/$(agentId)).data;
+    function isValidInviteDoc(inviteData, userData) {
+      return inviteData.active == true
+        && inviteData.role == userData.role
+        && (
+          inviteData.maxUses == 0 ||
+          inviteData.usedCount < inviteData.maxUses
+        );
     }
 
     function isClaimingValidInvite(data) {
@@ -116,12 +152,55 @@ service cloud.firestore {
         && data.inviteId.size() >= 1
         && data.inviteId.size() <= 128
         && exists(/databases/$(database)/documents/signup_invites/$(data.inviteId))
-        && get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data.active == true
-        && get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data.role == data.role
-        && (
-          get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data.maxUses == 0 ||
-          get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data.usedCount < get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data.maxUses
+        && isValidInviteDoc(
+          get(/databases/$(database)/documents/signup_invites/$(data.inviteId)).data,
+          data
         );
+    }
+
+    function isConfStaffUser(userData, agentData, incomingData) {
+      return isUserAdmin(userData) || (
+        incomingData.verificationStatus in ['pending', 'confirmed', 'late_flagged']
+        && isUserTeamLeaderFor(userData, agentData.cerebusTeamLeader)
+      );
+    }
+
+    function isAuthorizedAgentConfCreate(agentData, incomingData) {
+      return (
+        incomingData.verificationStatus in ['pending', 'confirmed', 'late_flagged'] && (
+          (incomingData.ownerUid == request.auth.uid && agentData.ownerUid == request.auth.uid) ||
+          (isAgentRecordOwner(agentData) && isAgentRecordOwner(incomingData))
+        )
+      ) || (
+        isBootstrappedAdmin() || (
+          hasUserDoc() && isConfStaffUser(userDoc(), agentData, incomingData)
+        )
+      );
+    }
+
+    function isAuthorizedAgentDocCreate(agentData, incomingData) {
+      return (incomingData.ownerUid == request.auth.uid && agentData.ownerUid == request.auth.uid)
+        || (isAgentRecordOwner(agentData) && isAgentRecordOwner(incomingData))
+        || isAdminOrTeamLeaderFor(agentData.cerebusTeamLeader);
+    }
+
+    function isAuthorizedAuditAgentCreate(agentData, incomingData) {
+      return (incomingData.ownerUid == request.auth.uid && agentData.ownerUid == request.auth.uid)
+        || (isAgentRecordOwner(agentData) && isAgentRecordOwner(incomingData))
+        || isAdminOrTeamLeaderFor(agentData.cerebusTeamLeader);
+    }
+
+    function isAuthorizedAgentCodeAfter(agentData, incomingData, agentCode) {
+      return agentData.cerebusAgentCode == agentCode
+        && (
+          (incomingData.ownerUid == request.auth.uid && agentData.ownerUid == request.auth.uid) ||
+          isAdminOrTeamLeaderFor(agentData.cerebusTeamLeader)
+        );
+    }
+
+    function isAuthorizedIdentityAfter(agentData, incomingData) {
+      return (incomingData.ownerUid == request.auth.uid && agentData.ownerUid == request.auth.uid)
+        || isAdminOrTeamLeaderFor(agentData.cerebusTeamLeader);
     }
 
     // -------------------------------------------------------------------------
@@ -129,11 +208,11 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
 
     function isValidUserAccount(data) {
-      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'teamLeaderName', 'linkedAgentId', 'inviteId', 'accountStatus', 'hasSignedIn', 'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'])
+      return data.keys().toSet().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'].toSet())
+        && data.keys().toSet().hasOnly(['uid', 'email', 'displayName', 'role', 'teamLeaderName', 'linkedAgentId', 'inviteId', 'accountStatus', 'hasSignedIn', 'firstSignInAt', 'lastSignInAt', 'createdAt', 'updatedAt'].toSet())
         && isValidId(data.uid)
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
-        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isReqStr(data.email, 3, 200)
+        && isReqStr(data.displayName, 1, 120)
         && data.role in ['super_user', 'admin', 'team_leader', 'agent']
         && isOptionalString(data, 'teamLeaderName', 120)
         && isOptionalString(data, 'linkedAgentId', 128)
@@ -147,15 +226,7 @@ service cloud.firestore {
     }
 
     function isValidAgentRecord(data) {
-      return data.keys().hasAll([
-          'agentId', 'ownerUid', 'createdByUid', 'timestamp', 'updatedAt',
-          'emailAddress', 'cerebusAgentCode', 'geographicArea', 'cerebusTeamLeader',
-          'firstName', 'middleNames', 'surname', 'nationality',
-          'idDocumentType', 'idPassportNumber', 'cellphoneNumber', 'whatsappNumber',
-          'email', 'tShirtStyle', 'tShirtSize', 'yourComments',
-          'bankNameAndCode', 'accountHolderName', 'accountType', 'accountNumber', 'status'
-        ])
-        && data.keys().hasOnly([
+      return data.keys().toSet().hasOnly([
           'agentId', 'ownerUid', 'createdByUid', 'timestamp', 'updatedAt',
           'emailAddress', 'cerebusAgentCode', 'geographicArea', 'cerebusTeamLeader', 'momoAgent',
           'firstName', 'middleNames', 'surname', 'informalName', 'nationality',
@@ -173,75 +244,39 @@ service cloud.firestore {
           'docsAdminConfirmed', 'docsAdminConfirmedByUid', 'docsAdminConfirmedByName', 'docsAdminConfirmedAt',
           'docsSuperConfirmed', 'docsSuperConfirmedByUid', 'docsSuperConfirmedByName', 'docsSuperConfirmedAt',
           'docsVerificationNotes', 'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt'
-        ])
+        ].toSet())
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && isReqStr(data.ownerUid, 1, 128)
+        && isReqStr(data.createdByUid, 1, 128)
         && data.timestamp is timestamp
         && data.updatedAt is timestamp
-        && data.emailAddress is string && data.emailAddress.size() >= 3 && data.emailAddress.size() <= 200
-        && data.cerebusAgentCode is string && data.cerebusAgentCode.size() >= 2 && data.cerebusAgentCode.size() <= 40 && data.cerebusAgentCode.matches('^[A-Za-z0-9\\-_]+$')
-        && data.geographicArea is string && data.geographicArea.size() >= 1 && data.geographicArea.size() <= 120
-        && data.cerebusTeamLeader is string && data.cerebusTeamLeader.size() >= 1 && data.cerebusTeamLeader.size() <= 120
-        && (!('momoAgent' in data) || data.momoAgent in ['', 'Yes', 'No'])
-        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 80
-        && data.middleNames is string && data.middleNames.size() <= 120
-        && data.surname is string && data.surname.size() >= 1 && data.surname.size() <= 80
-        && isOptionalString(data, 'informalName', 80)
-        && data.nationality is string && data.nationality.size() >= 1 && data.nationality.size() <= 80
-        && isOptionalString(data, 'countryOfBirth', 80)
-        && isOptionalString(data, 'countryCode', 16)
+        && isReqStr(data.emailAddress, 3, 200)
+        && isReqStr(data.cerebusAgentCode, 2, 40)
+        && data.cerebusAgentCode.matches('^[A-Za-z0-9\\-_]+$')
+        && isReqStr(data.geographicArea, 1, 120)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
+        && isReqStr(data.firstName, 1, 80)
+        && isStr(data.middleNames, 120)
+        && isReqStr(data.surname, 1, 80)
+        && isReqStr(data.nationality, 1, 80)
         && data.idDocumentType in ['National ID', 'Passport', "Driver's License", 'Asylum / Permit']
-        && isOptionalString(data, 'passportExpiryDate', 20)
-        && data.idPassportNumber is string && data.idPassportNumber.size() >= 3 && data.idPassportNumber.size() <= 60
-        && isOptionalString(data, 'dateOfBirth', 20)
-        && (!('gender' in data) || data.gender in ['', 'Male', 'Female'])
-        && (!('isDisabled' in data) || data.isDisabled in ['', 'Yes', 'No'])
-        && isOptionalString(data, 'disabilityType', 200)
-        && isOptionalString(data, 'residentialAddress', 300)
-        && isOptionalString(data, 'streetNumber', 40)
-        && isOptionalString(data, 'streetName', 160)
-        && isOptionalString(data, 'suburb', 120)
-        && isOptionalString(data, 'townCity', 120)
-        && isOptionalString(data, 'postalCode', 20)
-        && isOptionalString(data, 'province', 80)
-        && data.cellphoneNumber is string && data.cellphoneNumber.size() >= 5 && data.cellphoneNumber.size() <= 40
-        && data.whatsappNumber is string && data.whatsappNumber.size() <= 40
-        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
-        && isOptionalString(data, 'nextOfKinName', 120)
-        && isOptionalString(data, 'nextOfKinContactNumber', 40)
-        && isOptionalString(data, 'nextOfKinRelationship', 80)
+        && isReqStr(data.idPassportNumber, 3, 60)
+        && isReqStr(data.cellphoneNumber, 5, 40)
+        && isStr(data.whatsappNumber, 40)
+        && isReqStr(data.email, 3, 200)
         && data.tShirtStyle in ['Crew Neck', 'Golf / Polo', 'Fitted Tee', 'Long Sleeve', 'Hoodie', 'Male', 'Female']
         && data.tShirtSize in ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL']
-        && (!('hatSize' in data) || data.hatSize in ['', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL'])
-        && data.yourComments is string && data.yourComments.size() <= 1000
-        && data.bankNameAndCode is string && data.bankNameAndCode.size() >= 2 && data.bankNameAndCode.size() <= 120
-        && data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 120
+        && isStr(data.yourComments, 1000)
+        && isReqStr(data.bankNameAndCode, 2, 120)
+        && isReqStr(data.accountHolderName, 2, 120)
         && data.accountType in ['Cheque / Current', 'Savings', 'Transmission', 'Business']
-        && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 40
+        && isReqStr(data.accountNumber, 4, 40)
         && data.status in ['active', 'inactive', 'pending_review']
-        && isOptionalString(data, 'latestBankCycle', 6)
-        && isOptionalString(data, 'latestBankDocId', 128)
-        && isOptionalString(data, 'latestBankDocName', 200)
-        && isOptionalString(data, 'idDocId', 128)
-        && isOptionalString(data, 'idDocName', 200)
-        && isOptionalString(data, 'contractDocId', 128)
-        && isOptionalString(data, 'contractDocName', 200)
-        && isOptionalString(data, 'photoDocId', 128)
-        && isOptionalString(data, 'photoDocName', 200)
-        && isOptionalString(data, 'photoThumbUrl', 80000)
-        && isOptionalString(data, 'docsVerificationNotes', 500);
+        && isOptionalString(data, 'photoThumbUrl', 80000);
     }
 
     function isValidMonthlyConfirmation(data) {
-      return data.keys().hasAll([
-          'confirmationId', 'agentId', 'ownerUid', 'agentCode', 'agentName',
-          'emailAddress', 'cerebusTeamLeader', 'geographicArea', 'cycleMonth',
-          'cutoffDate', 'isLateAfterCutoff', 'actionKind', 'bankNameAndCode',
-          'accountHolderName', 'accountType', 'accountNumber', 'verificationStatus',
-          'submittedByUid', 'submittedByName', 'submittedAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
+      return data.keys().toSet().hasOnly([
           'confirmationId', 'agentId', 'ownerUid', 'agentCode', 'agentName',
           'emailAddress', 'cerebusTeamLeader', 'geographicArea', 'cycleMonth',
           'cutoffDate', 'isLateAfterCutoff', 'actionKind', 'bankNameAndCode',
@@ -252,119 +287,174 @@ service cloud.firestore {
           'adminConfirmed', 'adminConfirmedByUid', 'adminConfirmedByName', 'adminConfirmedAt',
           'superConfirmed', 'superConfirmedByUid', 'superConfirmedByName', 'superConfirmedAt',
           'location', 'locationLat', 'locationLng', 'locationAccuracy', 'locationCapturedAt'
-        ])
+        ].toSet())
         && isValidId(data.confirmationId)
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.agentCode is string && data.agentCode.size() >= 2 && data.agentCode.size() <= 40
-        && data.agentName is string && data.agentName.size() >= 2 && data.agentName.size() <= 200
-        && data.emailAddress is string && data.emailAddress.size() >= 3 && data.emailAddress.size() <= 200
-        && data.cerebusTeamLeader is string && data.cerebusTeamLeader.size() >= 1 && data.cerebusTeamLeader.size() <= 120
-        && data.geographicArea is string && data.geographicArea.size() >= 1 && data.geographicArea.size() <= 120
+        && isReqStr(data.ownerUid, 1, 128)
+        && isReqStr(data.agentCode, 2, 40)
+        && isReqStr(data.agentName, 2, 200)
+        && isReqStr(data.emailAddress, 3, 200)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
+        && isReqStr(data.geographicArea, 1, 120)
         && data.cycleMonth is string && data.cycleMonth.matches('^[0-9]{6}$')
         && data.cutoffDate is string && data.cutoffDate.size() == 10
         && data.isLateAfterCutoff is bool
         && data.actionKind in ['confirmed_existing', 'updated_banking']
-        && data.bankNameAndCode is string && data.bankNameAndCode.size() >= 2 && data.bankNameAndCode.size() <= 120
-        && data.accountHolderName is string && data.accountHolderName.size() >= 2 && data.accountHolderName.size() <= 120
+        && isReqStr(data.bankNameAndCode, 2, 120)
+        && isReqStr(data.accountHolderName, 2, 120)
         && data.accountType in ['Cheque / Current', 'Savings', 'Transmission', 'Business']
-        && data.accountNumber is string && data.accountNumber.size() >= 4 && data.accountNumber.size() <= 40
+        && isReqStr(data.accountNumber, 4, 40)
         && data.verificationStatus in ['pending', 'confirmed', 'late_flagged', 'admin_verified', 'verified', 'rejected']
-        && data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128
-        && data.submittedByName is string && data.submittedByName.size() >= 1 && data.submittedByName.size() <= 120
+        && isReqStr(data.submittedByUid, 1, 128)
+        && isReqStr(data.submittedByName, 1, 120)
         && data.submittedAt is timestamp
         && data.updatedAt is timestamp
-        && isOptionalString(data, 'previousBankSummary', 240)
         && isOptionalString(data, 'bankDocId', 128)
-        && isOptionalString(data, 'bankDocName', 200)
-        && isOptionalString(data, 'verifiedByUid', 128)
-        && isOptionalString(data, 'verifiedByName', 120)
-        && isOptionalString(data, 'verifiedAt', 40)
         && isOptionalString(data, 'reviewerNotes', 500);
     }
 
     function isValidAgentDocument(data) {
-      return data.keys().hasAll([
+      return data.keys().toSet().hasOnly([
           'docId', 'agentId', 'ownerUid', 'emailAddress', 'cerebusTeamLeader',
           'docCategory', 'cycleMonth', 'fileName', 'mimeType', 'fileSize',
           'dataUrl', 'uploadedByUid', 'uploadedByName', 'uploadedAt'
-        ])
-        && data.keys().hasOnly([
-          'docId', 'agentId', 'ownerUid', 'emailAddress', 'cerebusTeamLeader',
-          'docCategory', 'cycleMonth', 'fileName', 'mimeType', 'fileSize',
-          'dataUrl', 'uploadedByUid', 'uploadedByName', 'uploadedAt'
-        ])
+        ].toSet())
         && isValidId(data.docId)
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.emailAddress is string && data.emailAddress.size() >= 3 && data.emailAddress.size() <= 200
-        && data.cerebusTeamLeader is string && data.cerebusTeamLeader.size() >= 1 && data.cerebusTeamLeader.size() <= 120
+        && isReqStr(data.ownerUid, 1, 128)
+        && isReqStr(data.emailAddress, 3, 200)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
         && data.docCategory in ['bank_statement', 'id_passport', 'contract', 'profile_photo']
-        && data.cycleMonth is string && data.cycleMonth.size() <= 6
-        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
-        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 100
+        && isStr(data.cycleMonth, 6)
+        && isReqStr(data.fileName, 1, 200)
+        && isReqStr(data.mimeType, 3, 100)
         && data.fileSize is number && data.fileSize > 0 && data.fileSize <= 800000
-        && data.dataUrl is string && data.dataUrl.size() >= 10 && data.dataUrl.size() <= 900000
-        && data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128
-        && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120
+        && isReqStr(data.dataUrl, 10, 900000)
+        && isReqStr(data.uploadedByUid, 1, 128)
+        && isReqStr(data.uploadedByName, 1, 120)
         && data.uploadedAt is timestamp;
     }
 
     function isValidAuditLog(data) {
-      return data.keys().hasAll([
+      return data.keys().toSet().hasOnly([
           'logId', 'timestamp', 'actorUid', 'actorName', 'actorEmail', 'actorRole',
           'agentId', 'ownerUid', 'emailAddress', 'agentCode', 'agentName',
           'cerebusTeamLeader', 'actionType', 'cycleMonth', 'isLateAfterCutoff',
           'summary', 'changes'
-        ])
-        && data.keys().hasOnly([
-          'logId', 'timestamp', 'actorUid', 'actorName', 'actorEmail', 'actorRole',
-          'agentId', 'ownerUid', 'emailAddress', 'agentCode', 'agentName',
-          'cerebusTeamLeader', 'actionType', 'cycleMonth', 'isLateAfterCutoff',
-          'summary', 'changes'
-        ])
+        ].toSet())
         && isValidId(data.logId)
         && data.timestamp is timestamp
-        && data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128
-        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
-        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+        && isReqStr(data.actorUid, 1, 128)
+        && isReqStr(data.actorName, 1, 120)
+        && isReqStr(data.actorEmail, 3, 200)
         && data.actorRole in ['super_user', 'admin', 'team_leader', 'agent']
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
-        && data.emailAddress is string && data.emailAddress.size() >= 3 && data.emailAddress.size() <= 200
-        && data.agentCode is string && data.agentCode.size() >= 2 && data.agentCode.size() <= 40
-        && data.agentName is string && data.agentName.size() >= 2 && data.agentName.size() <= 200
-        && data.cerebusTeamLeader is string && data.cerebusTeamLeader.size() >= 1 && data.cerebusTeamLeader.size() <= 120
+        && isReqStr(data.ownerUid, 1, 128)
+        && isReqStr(data.emailAddress, 3, 200)
+        && isReqStr(data.agentCode, 2, 40)
+        && isReqStr(data.agentName, 2, 200)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
         && data.actionType in [
           'agent_created', 'personal_info_updated', 'banking_updated',
           'monthly_confirmed', 'document_uploaded', 'documents_admin_verified',
           'documents_super_confirmed', 'documents_verification_reset',
           'payment_admin_verified', 'payment_verified', 'payment_rejected',
-          'role_updated', 'user_status_updated', 'invite_claimed'
+          'role_updated', 'user_status_updated', 'invite_claimed',
+          'change_request_created', 'change_request_resolved'
         ]
-        && data.cycleMonth is string && data.cycleMonth.size() <= 6
+        && isStr(data.cycleMonth, 6)
         && data.isLateAfterCutoff is bool
-        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isReqStr(data.summary, 1, 500)
         && data.changes is list && data.changes.size() <= 30
         && (data.changes.size() == 0 || data.changes[0] is map);
     }
 
     function isValidAgentCodeRegistry(data) {
-      return data.keys().hasAll(['agentCode', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['agentCode', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'])
+      return data.keys().toSet().hasOnly(['agentCode', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'].toSet())
         && isValidAgentCodeKey(data.agentCode)
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isReqStr(data.ownerUid, 1, 128)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidIdentityRegistry(data) {
-      return data.keys().hasAll(['identityKey', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['identityKey', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'])
+      return data.keys().toSet().hasOnly(['identityKey', 'agentId', 'ownerUid', 'createdAt', 'updatedAt'].toSet())
         && isValidIdentityKey(data.identityKey)
         && isValidId(data.agentId)
-        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && isReqStr(data.ownerUid, 1, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSignupDetails(data) {
+      return data.keys().toSet().hasAll([
+          'agentId', 'ownerUid', 'cerebusAgentCode', 'cerebusTeamLeader',
+          'geographicArea', 'fullName', 'emailAddress', 'cellphoneNumber',
+          'loginUsername', 'authEmail', 'signupSource', 'submittedByName',
+          'createdAt', 'updatedAt'
+        ].toSet())
+        && data.keys().toSet().hasOnly([
+          'agentId', 'ownerUid', 'cerebusAgentCode', 'cerebusTeamLeader',
+          'geographicArea', 'fullName', 'emailAddress', 'cellphoneNumber',
+          'loginUsername', 'authEmail', 'initialTempPassword', 'signupSource',
+          'inviteId', 'submittedByName', 'createdAt', 'updatedAt'
+        ].toSet())
+        && isValidId(data.agentId)
+        && isReqStr(data.ownerUid, 1, 128)
+        && isReqStr(data.cerebusAgentCode, 2, 40)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
+        && isReqStr(data.geographicArea, 1, 120)
+        && isReqStr(data.fullName, 1, 200)
+        && isReqStr(data.emailAddress, 3, 200)
+        && isReqStr(data.cellphoneNumber, 5, 40)
+        && isReqStr(data.loginUsername, 1, 120)
+        && isReqStr(data.authEmail, 3, 200)
+        && isOptionalString(data, 'initialTempPassword', 120)
+        && data.signupSource in ['public_signup', 'self_signup', 'staff_onboarded']
+        && isOptionalString(data, 'inviteId', 128)
+        && isReqStr(data.submittedByName, 1, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChangeRequest(data) {
+      return data.keys().toSet().hasAll([
+          'requestId', 'category', 'status', 'targetType', 'targetId',
+          'targetCode', 'targetName', 'targetEmail', 'cerebusTeamLeader',
+          'fieldSummary', 'requestedChanges', 'reason',
+          'requestedByUid', 'requestedByName', 'requestedByEmail', 'requestedByRole',
+          'resolvedByUid', 'resolvedByName', 'resolvedAt', 'resolutionNotes',
+          'createdAt', 'updatedAt'
+        ].toSet())
+        && data.keys().toSet().hasOnly([
+          'requestId', 'category', 'status', 'targetType', 'targetId',
+          'targetCode', 'targetName', 'targetEmail', 'cerebusTeamLeader',
+          'fieldSummary', 'requestedChanges', 'reason',
+          'requestedByUid', 'requestedByName', 'requestedByEmail', 'requestedByRole',
+          'resolvedByUid', 'resolvedByName', 'resolvedAt', 'resolutionNotes',
+          'createdAt', 'updatedAt'
+        ].toSet())
+        && isValidId(data.requestId)
+        && data.category in ['personal_info', 'user_role', 'user_removal', 'agent_removal', 'other']
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.targetType in ['agent', 'user']
+        && isReqStr(data.targetId, 1, 140)
+        && isReqStr(data.targetCode, 1, 40)
+        && isReqStr(data.targetName, 1, 200)
+        && isStr(data.targetEmail, 200)
+        && isReqStr(data.cerebusTeamLeader, 1, 120)
+        && isReqStr(data.fieldSummary, 1, 200)
+        && isReqStr(data.requestedChanges, 1, 1000)
+        && isStr(data.reason, 500)
+        && isReqStr(data.requestedByUid, 1, 128)
+        && isReqStr(data.requestedByName, 1, 120)
+        && isReqStr(data.requestedByEmail, 3, 200)
+        && data.requestedByRole in ['super_user', 'admin', 'team_leader', 'agent']
+        && isStr(data.resolvedByUid, 128)
+        && isStr(data.resolvedByName, 120)
+        && isStr(data.resolvedAt, 40)
+        && isStr(data.resolutionNotes, 500)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -374,7 +464,18 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
 
     match /users/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(uid) && (
+        request.auth.uid == uid ||
+        isAdmin() ||
+        (
+          resource != null &&
+          'linkedAgentId' in existing() &&
+          existing().linkedAgentId is string &&
+          existing().linkedAgentId != '' &&
+          agentExists(existing().linkedAgentId) &&
+          isTeamLeaderFor(agentDoc(existing().linkedAgentId).cerebusTeamLeader)
+        )
+      );
       allow list: if isAdmin();
 
       allow create: if isSignedIn()
@@ -385,7 +486,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (isBootstrappedAdmin() && incoming().role == 'admin') ||
+          (isBootstrappedAdmin() && incoming().role in ['admin', 'super_user']) ||
           incoming().role == 'agent' ||
           isClaimingValidInvite(incoming())
         );
@@ -397,13 +498,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (
-            isAdmin() &&
-            (
-              (incoming().role != 'super_user' && existing().role != 'super_user') ||
-              isSuperUser()
-            )
-          ) ||
+          isSuperUser() ||
           (
             request.auth.uid == uid
             && incoming().role == existing().role
@@ -411,7 +506,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(uid) && (existing().role == 'agent' || existing().role == 'team_leader' || isSuperUser());
+      allow delete: if isSuperUser() && isValidId(uid);
     }
 
     match /agents/{agentId} {
@@ -438,8 +533,7 @@ service cloud.firestore {
             && incoming().createdByUid == request.auth.uid
             && (
               (incoming().ownerUid == request.auth.uid && incoming().status == 'active') ||
-              isAdmin() ||
-              isTeamLeaderFor(incoming().cerebusTeamLeader)
+              isAdminOrTeamLeaderFor(incoming().cerebusTeamLeader)
             )
           ) ||
           (
@@ -457,7 +551,33 @@ service cloud.firestore {
         && incoming().timestamp == existing().timestamp
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isSuperUser() ||
+          (
+            isAdmin()
+            && incoming().emailAddress == existing().emailAddress
+            && incoming().cerebusAgentCode == existing().cerebusAgentCode
+            && incoming().cerebusTeamLeader == existing().cerebusTeamLeader
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().status == existing().status
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'bankNameAndCode', 'accountHolderName', 'accountType', 'accountNumber',
+                'latestBankCycle', 'latestBankDocId', 'latestBankDocName', 'updatedAt'
+              ]) ||
+              (
+                (
+                  !('docsSuperConfirmed' in incoming()) ||
+                  incoming().docsSuperConfirmed == false ||
+                  (('docsSuperConfirmed' in existing()) && existing().docsSuperConfirmed == incoming().docsSuperConfirmed)
+                )
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'docsAdminConfirmed', 'docsAdminConfirmedByUid', 'docsAdminConfirmedByName', 'docsAdminConfirmedAt',
+                  'docsSuperConfirmed', 'docsSuperConfirmedByUid', 'docsSuperConfirmedByName', 'docsSuperConfirmedAt',
+                  'docsVerificationNotes', 'updatedAt'
+                ])
+              )
+            )
+          ) ||
           (
             isTeamLeaderFor(existing().cerebusTeamLeader)
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -495,7 +615,21 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(agentId);
+      allow delete: if isValidId(agentId) && (
+        isSuperUser() ||
+        (
+          isSignedIn()
+          && existing().createdByUid == request.auth.uid
+          && (
+            existing().ownerUid == request.auth.uid ||
+            isTeamLeaderFor(existing().cerebusTeamLeader)
+          )
+          && (
+            !exists(/databases/$(database)/documents/agent_code_registry/$(existing().cerebusAgentCode)) ||
+            get(/databases/$(database)/documents/agent_code_registry/$(existing().cerebusAgentCode)).data.agentId != agentId
+          )
+        )
+      );
     }
 
     match /monthly_confirmations/{confirmationId} {
@@ -520,25 +654,8 @@ service cloud.firestore {
           (
             isSignedIn()
             && incoming().submittedByUid == request.auth.uid
-            && agentExistsAfter(incoming().agentId)
-            && (
-              (
-                incoming().ownerUid == request.auth.uid
-                && incoming().verificationStatus in ['pending', 'confirmed', 'late_flagged']
-                && agentDataAfter(incoming().agentId).ownerUid == request.auth.uid
-              ) ||
-              isAdmin() ||
-              (
-                incoming().verificationStatus in ['pending', 'confirmed', 'late_flagged']
-                && (
-                  isTeamLeaderFor(agentDataAfter(incoming().agentId).cerebusTeamLeader) ||
-                  (
-                    isAgentRecordOwner(agentDataAfter(incoming().agentId)) &&
-                    isAgentRecordOwner(incoming())
-                  )
-                )
-              )
-            )
+            && agentExists(incoming().agentId)
+            && isAuthorizedAgentConfCreate(agentDoc(incoming().agentId), incoming())
           ) ||
           (
             isNewAgentBatchCreate(incoming().agentId)
@@ -561,7 +678,11 @@ service cloud.firestore {
         && incoming().submittedAt == existing().submittedAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isSuperUser() ||
+          (
+            isAdmin()
+            && incoming().verificationStatus in ['pending', 'confirmed', 'late_flagged', 'admin_verified', 'rejected']
+          ) ||
           (
             isTeamLeaderFor(existing().cerebusTeamLeader)
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -582,7 +703,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(confirmationId);
+      allow delete: if isSuperUser() && isValidId(confirmationId);
     }
 
     match /agent_documents/{docId} {
@@ -602,19 +723,8 @@ service cloud.firestore {
           (
             isSignedIn()
             && incoming().uploadedByUid == request.auth.uid
-            && agentExistsAfter(incoming().agentId)
-            && (
-              (
-                incoming().ownerUid == request.auth.uid
-                && agentDataAfter(incoming().agentId).ownerUid == request.auth.uid
-              ) ||
-              isAdmin() ||
-              isTeamLeaderFor(agentDataAfter(incoming().agentId).cerebusTeamLeader) ||
-              (
-                isAgentRecordOwner(agentDataAfter(incoming().agentId)) &&
-                isAgentRecordOwner(incoming())
-              )
-            )
+            && agentExists(incoming().agentId)
+            && isAuthorizedAgentDocCreate(agentDoc(incoming().agentId), incoming())
           ) ||
           (
             isNewAgentBatchCreate(incoming().agentId)
@@ -624,7 +734,14 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(docId);
+      allow delete: if isValidId(docId) && (
+        isSuperUser() ||
+        (
+          isSignedIn()
+          && existing().uploadedByUid == request.auth.uid
+          && !exists(/databases/$(database)/documents/agents/$(existing().agentId))
+        )
+      );
     }
 
     match /audit_logs/{logId} {
@@ -650,27 +767,16 @@ service cloud.firestore {
             && incoming().actorUid == request.auth.uid
             && (
               (
-                incoming().ownerUid == request.auth.uid
-                && agentExistsAfter(incoming().agentId)
-                && agentDataAfter(incoming().agentId).ownerUid == request.auth.uid
+                agentExists(incoming().agentId)
+                && isAuthorizedAuditAgentCreate(agentDoc(incoming().agentId), incoming())
               ) ||
-              isAdmin() ||
               (
                 incoming().actionType == 'invite_claimed'
                 && incoming().agentId == 'invite_registration'
                 && incoming().ownerUid == request.auth.uid
                 && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
               ) ||
-              (
-                agentExistsAfter(incoming().agentId) &&
-                (
-                  isTeamLeaderFor(agentDataAfter(incoming().agentId).cerebusTeamLeader) ||
-                  (
-                    isAgentRecordOwner(agentDataAfter(incoming().agentId)) &&
-                    isAgentRecordOwner(incoming())
-                  )
-                )
-              )
+              isAdmin()
             )
           ) ||
           (
@@ -683,13 +789,13 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if isAdmin() && isValidId(logId);
+      allow delete: if isSuperUser() && isValidId(logId);
     }
 
     match /signup_invites/{inviteId} {
       allow get: if isValidId(inviteId);
       allow list: if isAdmin();
-      allow create, delete: if isAdmin() && isValidId(inviteId);
+      allow create, delete: if isSuperUser() && isValidId(inviteId);
       allow update: if isValidId(inviteId) && (
         (
           isSignedIn()
@@ -700,7 +806,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'lastUsedAt', 'lastUsedByUid', 'updatedAt'])
         ) ||
-        isAdmin()
+        isSuperUser()
       );
     }
 
@@ -718,18 +824,14 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
           (
-            agentExistsAfter(incoming().agentId)
-            && agentDataAfter(incoming().agentId).cerebusAgentCode == agentCode
-            && (
-              (incoming().ownerUid == request.auth.uid && agentDataAfter(incoming().agentId).ownerUid == request.auth.uid) ||
-              isTeamLeaderFor(agentDataAfter(incoming().agentId).cerebusTeamLeader)
-            )
-          )
+            agentExists(incoming().agentId) &&
+            isAuthorizedAgentCodeAfter(agentDoc(incoming().agentId), incoming(), agentCode)
+          ) ||
+          isAdmin()
         );
       allow update: if false;
-      allow delete: if isAdmin() && isValidAgentCodeKey(agentCode);
+      allow delete: if isSuperUser() && isValidAgentCodeKey(agentCode);
     }
 
     match /identity_registry/{identityKey} {
@@ -742,24 +844,80 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
           (
-            agentExistsAfter(incoming().agentId)
-            && (
-              (incoming().ownerUid == request.auth.uid && agentDataAfter(incoming().agentId).ownerUid == request.auth.uid) ||
-              isTeamLeaderFor(agentDataAfter(incoming().agentId).cerebusTeamLeader)
-            )
-          )
+            agentExists(incoming().agentId) &&
+            isAuthorizedIdentityAfter(agentDoc(incoming().agentId), incoming())
+          ) ||
+          isAdmin()
         );
       allow update: if false;
       allow delete: if isSignedIn() && isValidIdentityKey(identityKey) && (
-        isAdmin() ||
+        isSuperUser() ||
         existing().ownerUid == request.auth.uid ||
         (
           exists(/databases/$(database)/documents/agents/$(existing().agentId)) &&
           isTeamLeaderFor(get(/databases/$(database)/documents/agents/$(existing().agentId)).data.cerebusTeamLeader)
         )
       );
+    }
+
+    match /signup_details/{agentId} {
+      allow get: if isSignedIn() && isValidId(agentId) && (
+        isSuperUser() ||
+        isTeamLeaderFor(existing().cerebusTeamLeader)
+      );
+
+      allow list: if isSignedIn() && (
+        isSuperUser() ||
+        isTeamLeaderFor(resource.data.cerebusTeamLeader)
+      );
+
+      allow create: if isSignedIn()
+        && isValidId(agentId)
+        && isValidSignupDetails(incoming())
+        && incoming().agentId == agentId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && agentExists(agentId)
+        && isAuthorizedAuditAgentCreate(agentDoc(agentId), incoming());
+
+      allow update: if false;
+      allow delete: if isSuperUser() && isValidId(agentId);
+    }
+
+    match /change_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidChangeRequest(incoming())
+        && isAdmin()
+        && incoming().requestId == requestId
+        && incoming().requestedByUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().resolvedByUid == ''
+        && incoming().resolvedByName == ''
+        && incoming().resolvedAt == ''
+        && incoming().resolutionNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidChangeRequest(incoming())
+        && isSuperUser()
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().requestId == existing().requestId
+        && incoming().requestedByUid == existing().requestedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'resolvedByUid', 'resolvedByName', 'resolvedAt', 'resolutionNotes', 'updatedAt'
+        ]);
+
+      allow delete: if isSuperUser() && isValidId(requestId);
     }
   }
 }

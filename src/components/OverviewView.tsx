@@ -11,7 +11,7 @@ interface OverviewViewProps {
   confirmations: MonthlyConfirmation[];
   activeCycle: string;
   onNavigate: (
-    view: 'overview' | 'agents' | 'verify' | 'audit' | 'access',
+    view: 'overview' | 'agents' | 'verify' | 'signup_details' | 'change_requests' | 'audit' | 'access',
   ) => void;
 }
 

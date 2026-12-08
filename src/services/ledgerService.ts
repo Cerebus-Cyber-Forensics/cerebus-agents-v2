@@ -2,10 +2,8 @@ import { deleteApp, FirebaseApp, initializeApp } from 'firebase/app';
 import {
   Auth,
   createUserWithEmailAndPassword,
-  GoogleAuthProvider,
   initializeAuth,
   inMemoryPersistence,
-  signInWithPopup,
   signOut,
   updateProfile,
   User,
@@ -16,6 +14,7 @@ import {
   doc,
   Firestore,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   limit,
@@ -46,6 +45,8 @@ import {
   AuditActionType,
   AuditChangeItem,
   BOOTSTRAPPED_ADMIN_EMAIL,
+  ChangeRequestCategory,
+  ChangeRequestRecord,
   CreateAgentResult,
   DocCategory,
   FIELD_LIMITS,
@@ -54,11 +55,14 @@ import {
   HatSize,
   IdDocumentType,
   isAdminOrSuper,
+  isPrimarySuperUserAccount,
   isSuperUser,
   MonthlyConfirmation,
   ProcessedProfilePhoto,
   ProcessedUploadFile,
+  SignupDetailsRecord,
   SignupInvite,
+  SignupSource,
   TShirtSize,
   TShirtStyle,
   UserAccount,
@@ -159,17 +163,17 @@ export async function ensureUserProfile(
       }
       if (
         ADMIN_ACTIVATION_EMAILS.includes(email) &&
-        account.role !== 'admin'
+        account.role !== 'super_user'
       ) {
-        profileUpdates.role = 'admin';
-        account = { ...account, role: 'admin' };
+        profileUpdates.role = 'super_user';
+        account = { ...account, role: 'super_user' };
       }
       await updateDoc(userRef, profileUpdates);
       account = { ...account, hasSignedIn: true };
     } else {
       const initialRole: UserRole =
         ADMIN_ACTIVATION_EMAILS.includes(email)
-          ? 'admin'
+          ? 'super_user'
           : 'agent';
       const newProfile = {
         uid,
@@ -536,7 +540,8 @@ export async function checkDuplicateIdentity(
     surname,
   );
   try {
-    const snap = await getDoc(doc(db, 'identity_registry', identityKey));
+    const ref = doc(db, 'identity_registry', identityKey);
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
     if (snap.exists()) {
       const existingAgentId = String(snap.data()?.agentId || '');
       if (!options?.excludeAgentId || existingAgentId !== options.excludeAgentId) {
@@ -671,9 +676,8 @@ export async function createAgentWithDocsAndLog(
     ));
 
   try {
-    const codeSnap = await getDoc(
-      doc(db, 'agent_code_registry', normalizedAgentCode),
-    );
+    const codeRef = doc(db, 'agent_code_registry', normalizedAgentCode);
+    const codeSnap = await getDocFromServer(codeRef).catch(() => getDoc(codeRef));
     if (codeSnap.exists()) {
       throw new Error(
         `Agent code ${normalizedAgentCode} is already assigned. Please select an unassigned agent code.`,
@@ -713,13 +717,16 @@ export async function createAgentWithDocsAndLog(
     FIELD_LIMITS.email,
   );
 
-  const batch = writeBatch(targetDb);
+  const finalizeBatch = writeBatch(targetDb);
+  const docsBatch = writeBatch(targetDb);
+  let pendingDocWrites = 0;
+  const createdDocIds: string[] = [];
 
   let idDocId = '';
   let idDocName = '';
   if (input.idFile) {
     idDocId = makeId('doc_id');
-    idDocName = sanitizeStr(input.idFile.fileName, 200);
+    idDocName = sanitizeStr(input.idFile.fileName, 200) || 'id_document';
     const idDocPayload = {
       docId: idDocId,
       agentId,
@@ -732,21 +739,23 @@ export async function createAgentWithDocsAndLog(
       docCategory: 'id_passport' as DocCategory,
       cycleMonth: '',
       fileName: idDocName,
-      mimeType: sanitizeStr(input.idFile.mimeType, 100),
-      fileSize: input.idFile.fileSize,
+      mimeType: sanitizeStr(input.idFile.mimeType, 100) || 'application/octet-stream',
+      fileSize: Math.max(1, input.idFile.fileSize),
       dataUrl: input.idFile.dataUrl,
       uploadedByUid: actorUid,
       uploadedByName: effectiveActorName,
       uploadedAt: serverTimestamp(),
     };
-    batch.set(doc(targetDb, 'agent_documents', idDocId), idDocPayload);
+    docsBatch.set(doc(targetDb, 'agent_documents', idDocId), idDocPayload);
+    createdDocIds.push(idDocId);
+    pendingDocWrites++;
   }
 
   let contractDocId = '';
   let contractDocName = '';
   if (input.contractFile) {
     contractDocId = makeId('doc_ct');
-    contractDocName = sanitizeStr(input.contractFile.fileName, 200);
+    contractDocName = sanitizeStr(input.contractFile.fileName, 200) || 'contract';
     const contractDocPayload = {
       docId: contractDocId,
       agentId,
@@ -759,24 +768,26 @@ export async function createAgentWithDocsAndLog(
       docCategory: 'contract' as DocCategory,
       cycleMonth: '',
       fileName: contractDocName,
-      mimeType: sanitizeStr(input.contractFile.mimeType, 100),
-      fileSize: input.contractFile.fileSize,
+      mimeType: sanitizeStr(input.contractFile.mimeType, 100) || 'application/octet-stream',
+      fileSize: Math.max(1, input.contractFile.fileSize),
       dataUrl: input.contractFile.dataUrl,
       uploadedByUid: actorUid,
       uploadedByName: effectiveActorName,
       uploadedAt: serverTimestamp(),
     };
-    batch.set(
+    docsBatch.set(
       doc(targetDb, 'agent_documents', contractDocId),
       contractDocPayload,
     );
+    createdDocIds.push(contractDocId);
+    pendingDocWrites++;
   }
 
   let bankDocId = '';
   let bankDocName = '';
   if (input.bankFile) {
     bankDocId = makeId('doc_bk');
-    bankDocName = sanitizeStr(input.bankFile.fileName, 200);
+    bankDocName = sanitizeStr(input.bankFile.fileName, 200) || 'bank_statement';
     const bankDocPayload = {
       docId: bankDocId,
       agentId,
@@ -789,14 +800,16 @@ export async function createAgentWithDocsAndLog(
       docCategory: 'bank_statement' as DocCategory,
       cycleMonth,
       fileName: bankDocName,
-      mimeType: sanitizeStr(input.bankFile.mimeType, 100),
-      fileSize: input.bankFile.fileSize,
+      mimeType: sanitizeStr(input.bankFile.mimeType, 100) || 'application/octet-stream',
+      fileSize: Math.max(1, input.bankFile.fileSize),
       dataUrl: input.bankFile.dataUrl,
       uploadedByUid: actorUid,
       uploadedByName: effectiveActorName,
       uploadedAt: serverTimestamp(),
     };
-    batch.set(doc(targetDb, 'agent_documents', bankDocId), bankDocPayload);
+    docsBatch.set(doc(targetDb, 'agent_documents', bankDocId), bankDocPayload);
+    createdDocIds.push(bankDocId);
+    pendingDocWrites++;
   }
 
   let photoDocId = '';
@@ -804,7 +817,7 @@ export async function createAgentWithDocsAndLog(
   let photoThumbUrl = '';
   if (input.photoFile) {
     photoDocId = makeId('doc_ph');
-    photoDocName = sanitizeStr(input.photoFile.fileName, 200);
+    photoDocName = sanitizeStr(input.photoFile.fileName, 200) || 'face_photo';
     photoThumbUrl = sanitizeStr(input.photoFile.thumbDataUrl, 80000);
     const photoDocPayload = {
       docId: photoDocId,
@@ -818,14 +831,16 @@ export async function createAgentWithDocsAndLog(
       docCategory: 'profile_photo' as DocCategory,
       cycleMonth: '',
       fileName: photoDocName,
-      mimeType: sanitizeStr(input.photoFile.mimeType, 100),
-      fileSize: input.photoFile.fileSize,
+      mimeType: sanitizeStr(input.photoFile.mimeType, 100) || 'image/jpeg',
+      fileSize: Math.max(1, input.photoFile.fileSize),
       dataUrl: input.photoFile.dataUrl,
       uploadedByUid: actorUid,
       uploadedByName: effectiveActorName,
       uploadedAt: serverTimestamp(),
     };
-    batch.set(doc(targetDb, 'agent_documents', photoDocId), photoDocPayload);
+    docsBatch.set(doc(targetDb, 'agent_documents', photoDocId), photoDocPayload);
+    createdDocIds.push(photoDocId);
+    pendingDocWrites++;
   }
 
   const resolvedCountryOfBirth = sanitizeStr(
@@ -925,18 +940,64 @@ export async function createAgentWithDocsAndLog(
     status: options?.selfSignup || options?.publicSignup ? 'active' : input.status,
   };
 
-  batch.set(doc(targetDb, 'agents', agentId), agentPayload);
-  batch.set(doc(targetDb, 'agent_code_registry', normalizedAgentCode), {
+  finalizeBatch.set(doc(targetDb, 'agent_code_registry', normalizedAgentCode), {
     agentCode: normalizedAgentCode,
     agentId,
     ownerUid,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
-  batch.set(doc(targetDb, 'identity_registry', identityKey), {
+  finalizeBatch.set(doc(targetDb, 'identity_registry', identityKey), {
     identityKey,
     agentId,
     ownerUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const fallbackActorEmail = sanitizeStr(
+    actor.email || emailAddress,
+    FIELD_LIMITS.email,
+  );
+  const derivedFallbackUsername = fallbackActorEmail
+    .toLowerCase()
+    .endsWith(`@${AGENT_LOGIN_DOMAIN}`)
+    ? fallbackActorEmail.split('@')[0]
+    : sanitizeStr(input.username || fallbackActorEmail, 120);
+  const signupDetailsLoginUsername = sanitizeStr(
+    provisioned?.credentials.loginUsername ||
+      derivedFallbackUsername ||
+      agentPayload.cerebusAgentCode,
+    120,
+  );
+  const signupDetailsAuthEmail = sanitizeStr(
+    provisioned?.credentials.authEmail || fallbackActorEmail || emailAddress,
+    FIELD_LIMITS.email,
+  );
+  const signupSource: SignupSource = options?.publicSignup
+    ? 'public_signup'
+    : options?.selfSignup
+      ? 'self_signup'
+      : 'staff_onboarded';
+
+  finalizeBatch.set(doc(targetDb, 'signup_details', agentId), {
+    agentId,
+    ownerUid: sanitizeStr(ownerUid, 128),
+    cerebusAgentCode: agentPayload.cerebusAgentCode,
+    cerebusTeamLeader: agentPayload.cerebusTeamLeader,
+    geographicArea: agentPayload.geographicArea,
+    fullName: sanitizeStr(fullName, 200) || agentPayload.cerebusAgentCode,
+    emailAddress,
+    cellphoneNumber: agentPayload.cellphoneNumber,
+    loginUsername: signupDetailsLoginUsername,
+    authEmail: signupDetailsAuthEmail,
+    initialTempPassword: sanitizeStr(
+      provisioned?.credentials.tempPassword || '',
+      120,
+    ),
+    signupSource,
+    inviteId: sanitizeStr(options?.inviteId || '', 128),
+    submittedByName: sanitizeStr(effectiveActorName || 'Portal Signup', 120),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -977,7 +1038,7 @@ export async function createAgentWithDocsAndLog(
     verifiedAt: '',
     reviewerNotes: '',
   };
-  batch.set(
+  finalizeBatch.set(
     doc(targetDb, 'monthly_confirmations', confirmationId),
     confirmationPayload,
   );
@@ -998,20 +1059,20 @@ export async function createAgentWithDocsAndLog(
     if (options.inviteId) {
       userPayload.inviteId = sanitizeStr(options.inviteId, 128);
     }
-    batch.set(doc(targetDb, 'users', provisioned.user.uid), userPayload);
+    finalizeBatch.set(doc(targetDb, 'users', provisioned.user.uid), userPayload);
   } else if (
     options?.selfSignup &&
     !options?.publicSignup &&
     actor.role === 'agent'
   ) {
-    batch.update(doc(targetDb, 'users', actor.uid), {
+    finalizeBatch.update(doc(targetDb, 'users', actor.uid), {
       linkedAgentId: agentId,
       updatedAt: serverTimestamp(),
     });
   }
 
   if (options?.inviteId) {
-    batch.update(doc(targetDb, 'signup_invites', options.inviteId), {
+    finalizeBatch.update(doc(targetDb, 'signup_invites', options.inviteId), {
       usedCount: increment(1),
       lastUsedAt: serverTimestamp(),
       lastUsedByUid: actorUid,
@@ -1083,7 +1144,7 @@ export async function createAgentWithDocsAndLog(
     });
   }
 
-  batch.set(doc(targetDb, 'audit_logs', logId), {
+  finalizeBatch.set(doc(targetDb, 'audit_logs', logId), {
     logId,
     timestamp: serverTimestamp(),
     actorUid,
@@ -1108,9 +1169,28 @@ export async function createAgentWithDocsAndLog(
     changes: changes.slice(0, 30),
   });
 
+  let createdAgentDoc = false;
+  let committedDocs = false;
+  let currentStepPath = `agents/${agentId}`;
+
   try {
-    await batch.commit();
+    // 1. Persist the core agent record first so dependent writes validate cleanly against it
+    await setDoc(doc(targetDb, 'agents', agentId), agentPayload);
+    createdAgentDoc = true;
+
+    // 2. Persist compliance documents in their dedicated batch
+    if (pendingDocWrites > 0) {
+      currentStepPath = `agent_documents/${agentId}`;
+      await docsBatch.commit();
+      committedDocs = true;
+    }
+
+    // 3. Persist registries, initial monthly confirmation, user link, and audit trail
+    currentStepPath = `monthly_confirmations/${confirmationId}`;
+    await finalizeBatch.commit();
+
     if (!options?.publicSignup && provisioned) {
+      currentStepPath = `users/${provisioned.user.uid}`;
       await setDoc(doc(provisioned.secondaryDb, 'users', provisioned.user.uid), {
         uid: provisioned.user.uid,
         email: provisioned.credentials.authEmail,
@@ -1133,10 +1213,20 @@ export async function createAgentWithDocsAndLog(
       handleFirestoreError(
         error,
         OperationType.WRITE,
-        `agents/${agentId}`,
+        currentStepPath,
         provisioned?.secondaryAuth ?? auth,
       );
     } finally {
+      if (createdAgentDoc) {
+        await deleteDoc(doc(targetDb, 'agents', agentId)).catch(() => {});
+      }
+      if (committedDocs && createdDocIds.length > 0) {
+        await Promise.all(
+          createdDocIds.map((id) =>
+            deleteDoc(doc(targetDb, 'agent_documents', id)).catch(() => {}),
+          ),
+        );
+      }
       if (provisioned) {
         await provisioned.user.delete().catch(() => {});
       }
@@ -1151,11 +1241,24 @@ export async function createAgentWithDocsAndLog(
   }
 }
 
+function isEffectiveSuperUser(actor: UserAccount): boolean {
+  return isSuperUser(actor.role) || isPrimarySuperUserAccount(actor);
+}
+
+function isAdminOnlyActor(actor: UserAccount): boolean {
+  return actor.role === 'admin' && !isPrimarySuperUserAccount(actor);
+}
+
 export async function updateAgentPersonalInfoAndDocs(
   existingAgent: AgentRecord,
   updates: Partial<AgentFormInput>,
   actor: UserAccount,
 ): Promise<void> {
+  if (isAdminOnlyActor(actor)) {
+    throw new Error(
+      'Admins cannot edit agent personal information directly. Please submit a Change Request for a Super User.',
+    );
+  }
   const batch = writeBatch(db);
   const agentRef = doc(db, 'agents', existingAgent.agentId);
 
@@ -1283,7 +1386,7 @@ export async function updateAgentPersonalInfoAndDocs(
     ),
   };
 
-  if (isAdminOrSuper(actor.role)) {
+  if (isEffectiveSuperUser(actor)) {
     nextPersonal.emailAddress = sanitizeStr(
       (updates.emailAddress ?? existingAgent.emailAddress).toLowerCase(),
       FIELD_LIMITS.email,
@@ -1454,7 +1557,7 @@ export async function updateAgentPersonalInfoAndDocs(
   }
 
   if (
-    isAdminOrSuper(actor.role) &&
+    isEffectiveSuperUser(actor) &&
     typeof nextPersonal.cerebusAgentCode === 'string' &&
     nextPersonal.cerebusAgentCode !== existingAgent.cerebusAgentCode
   ) {
@@ -1602,6 +1705,11 @@ export async function confirmAgentDocumentsBySuperUser(
   docNotes: string,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Only Super Users can apply final Super User document confirmation.',
+    );
+  }
   const batch = writeBatch(db);
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
   const notes = sanitizeStr(docNotes, 500);
@@ -1732,6 +1840,11 @@ export async function removeSingleAgent(
   agent: AgentRecord,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Admins cannot remove agents directly. Please submit a Change Request for a Super User.',
+    );
+  }
   try {
     const [confsSnap, docsSnap] = await Promise.all([
       getDocs(
@@ -1748,6 +1861,14 @@ export async function removeSingleAgent(
       ),
     ]);
 
+    let linkedUserRef: ReturnType<typeof doc> | null = null;
+    if (agent.ownerUid && agent.ownerUid !== 'public_signup') {
+      const userSnap = await getDoc(doc(db, 'users', agent.ownerUid)).catch(() => null);
+      if (userSnap && userSnap.exists() && userSnap.data()?.role === 'agent') {
+        linkedUserRef = userSnap.ref;
+      }
+    }
+
     const identityKey = await computeIdentityKey(
       agent.idPassportNumber,
       agent.firstName,
@@ -1756,12 +1877,16 @@ export async function removeSingleAgent(
 
     const batch = writeBatch(db);
     batch.delete(doc(db, 'agents', agent.agentId));
+    batch.delete(doc(db, 'signup_details', agent.agentId));
     if (agent.cerebusAgentCode) {
       batch.delete(
         doc(db, 'agent_code_registry', agent.cerebusAgentCode.toUpperCase()),
       );
     }
     batch.delete(doc(db, 'identity_registry', identityKey));
+    if (linkedUserRef) {
+      batch.delete(linkedUserRef);
+    }
     confsSnap.docs.forEach((d) => batch.delete(d.ref));
     docsSnap.docs.forEach((d) => batch.delete(d.ref));
 
@@ -1803,22 +1928,38 @@ export async function removeSingleAgent(
 
 export async function removeAllAgents(
   actor: UserAccount,
-): Promise<{ removedAgents: number; removedConfirmations: number; removedDocs: number }> {
+): Promise<{ removedAgents: number; removedConfirmations: number; removedDocs: number; removedUsers: number }> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error('Only Super Users can remove all agents.');
+  }
   try {
-    const [agentsSnap, confsSnap, docsSnap, codesSnap, identitiesSnap] = await Promise.all([
+    const [agentsSnap, confsSnap, docsSnap, signupDetailsSnap, codesSnap, identitiesSnap, bankRegSnap, agentUsersSnap, logsSnap] = await Promise.all([
       getDocs(collection(db, 'agents')),
       getDocs(collection(db, 'monthly_confirmations')),
       getDocs(collection(db, 'agent_documents')),
+      getDocs(collection(db, 'signup_details')).catch(() => ({ docs: [] })),
       getDocs(collection(db, 'agent_code_registry')),
       getDocs(collection(db, 'identity_registry')),
+      getDocs(collection(db, 'bank_registry')).catch(() => ({ docs: [] })),
+      getDocs(query(collection(db, 'users'), where('role', '==', 'agent'))),
+      getDocs(collection(db, 'audit_logs')),
     ]);
+
+    const agentLogDocs = logsSnap.docs.filter((d) => {
+      const data = d.data();
+      return data.agentCode !== 'ACCESS' && data.agentCode !== 'INVITE';
+    });
 
     const refs = [
       ...agentsSnap.docs.map((d) => d.ref),
       ...confsSnap.docs.map((d) => d.ref),
       ...docsSnap.docs.map((d) => d.ref),
+      ...signupDetailsSnap.docs.map((d) => d.ref),
       ...codesSnap.docs.map((d) => d.ref),
       ...identitiesSnap.docs.map((d) => d.ref),
+      ...bankRegSnap.docs.map((d) => d.ref),
+      ...agentUsersSnap.docs.map((d) => d.ref),
+      ...agentLogDocs.map((d) => d.ref),
     ];
 
     const BATCH_LIMIT = 450;
@@ -1850,7 +1991,7 @@ export async function removeAllAgents(
       cycleMonth: '',
       isLateAfterCutoff: false,
       summary: sanitizeStr(
-        `${actor.displayName} purged all ${agentsSnap.size} agent records, ${confsSnap.size} confirmations, and ${docsSnap.size} documents.`,
+        `${actor.displayName} purged all ${agentsSnap.size} agent records, ${confsSnap.size} confirmations, ${docsSnap.size} documents, and ${agentUsersSnap.size} agent profiles.`,
         FIELD_LIMITS.summary,
       ),
       changes: [
@@ -1867,9 +2008,121 @@ export async function removeAllAgents(
       removedAgents: agentsSnap.size,
       removedConfirmations: confsSnap.size,
       removedDocs: docsSnap.size,
+      removedUsers: agentUsersSnap.size,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, 'agents/bulk_purge');
+  }
+}
+
+export async function deleteArchivedUsersAndAgents(
+  actor: UserAccount,
+): Promise<{ deletedUsers: number; deletedInactiveAgents: number; skippedProtected: number }> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error('Only Super Users can delete archived records.');
+  }
+  try {
+    const actorIsSuper = isEffectiveSuperUser(actor);
+    const [usersSnap, inactiveAgentsSnap] = await Promise.all([
+      getDocs(collection(db, 'users')),
+      getDocs(query(collection(db, 'agents'), where('status', '==', 'inactive'))),
+    ]);
+
+    const refsToDelete: ReturnType<typeof doc>[] = [];
+    let deletedUsers = 0;
+    let skippedProtected = 0;
+
+    for (const userDocSnap of usersSnap.docs) {
+      const u = userDocSnap.data() as UserAccount;
+      if ((u.accountStatus || 'active') !== 'archived') continue;
+      const emailLower = (u.email || '').trim().toLowerCase();
+      const isBootstrapped = ADMIN_ACTIVATION_EMAILS.includes(emailLower);
+      const canDeleteUser =
+        u.uid !== actor.uid &&
+        !isBootstrapped &&
+        (actorIsSuper || u.role === 'agent' || u.role === 'team_leader');
+      if (canDeleteUser) {
+        refsToDelete.push(userDocSnap.ref);
+        deletedUsers += 1;
+      } else {
+        skippedProtected += 1;
+      }
+    }
+
+    const inactiveAgents = inactiveAgentsSnap.docs.map((d) => d.data() as AgentRecord);
+    for (const agent of inactiveAgents) {
+      const [confsSnap, docsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'monthly_confirmations'), where('agentId', '==', agent.agentId))),
+        getDocs(query(collection(db, 'agent_documents'), where('agentId', '==', agent.agentId))),
+      ]);
+      const identityKey = await computeIdentityKey(
+        agent.idPassportNumber,
+        agent.firstName,
+        agent.surname,
+      );
+      refsToDelete.push(doc(db, 'agents', agent.agentId));
+      refsToDelete.push(doc(db, 'signup_details', agent.agentId));
+      if (agent.cerebusAgentCode) {
+        refsToDelete.push(
+          doc(db, 'agent_code_registry', agent.cerebusAgentCode.toUpperCase()),
+        );
+      }
+      refsToDelete.push(doc(db, 'identity_registry', identityKey));
+      confsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+      docsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+    }
+
+    const BATCH_LIMIT = 450;
+    for (let i = 0; i < refsToDelete.length; i += BATCH_LIMIT) {
+      const chunk = refsToDelete.slice(i, i + BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    if (deletedUsers > 0 || inactiveAgents.length > 0) {
+      const logId = makeId('log');
+      const logBatch = writeBatch(db);
+      logBatch.set(doc(db, 'audit_logs', logId), {
+        logId,
+        timestamp: serverTimestamp(),
+        actorUid: actor.uid,
+        actorName: sanitizeStr(actor.displayName, 120),
+        actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+        actorRole: actor.role,
+        agentId: 'system_access',
+        ownerUid: actor.uid,
+        emailAddress: actor.email,
+        agentCode: 'ACCESS',
+        agentName: 'Archived Records Purge',
+        cerebusTeamLeader: 'Operations',
+        actionType: 'user_status_updated' as AuditActionType,
+        cycleMonth: '',
+        isLateAfterCutoff: false,
+        summary: sanitizeStr(
+          `${actor.displayName} deleted ${deletedUsers} archived user record(s) and ${inactiveAgents.length} inactive agent record(s).`,
+          FIELD_LIMITS.summary,
+        ),
+        changes: [
+          {
+            field: 'Archived Cleanup',
+            previousValue: `${deletedUsers} archived user(s), ${inactiveAgents.length} inactive agent(s)`,
+            newValue: '(deleted)',
+          },
+        ],
+      });
+      await logBatch.commit();
+    }
+
+    return {
+      deletedUsers,
+      deletedInactiveAgents: inactiveAgents.length,
+      skippedProtected,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'users/archived_purge');
   }
 }
 
@@ -2247,6 +2500,11 @@ export async function verifyOrRejectMonthlyPayment(
   reviewerNotes: string,
   actor: UserAccount,
 ): Promise<void> {
+  if (decision === 'verified' && !isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Only Super Users can apply final Super User payment confirmation.',
+    );
+  }
   const batch = writeBatch(db);
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
   const notes = sanitizeStr(reviewerNotes, FIELD_LIMITS.reviewerNotes);
@@ -2338,8 +2596,9 @@ export async function batchVerifyMonthlyPayments(
   notesByConf?: Record<string, string>,
 ): Promise<number> {
   if (confirmations.length === 0) return 0;
-  const decision: VerificationStatus =
-    actor.role === 'admin' ? 'admin_verified' : 'verified';
+  const decision: VerificationStatus = isEffectiveSuperUser(actor)
+    ? 'verified'
+    : 'admin_verified';
   const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
 
   const BATCH_SIZE = 200;
@@ -2425,6 +2684,11 @@ export async function updateUserRole(
   teamLeaderName: string,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Admins cannot assign or modify user roles directly. Please submit a Change Request for a Super User.',
+    );
+  }
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', targetUser.uid), {
     role,
@@ -2487,6 +2751,11 @@ export async function updateUserAccountStatus(
   status: UserAccountStatus,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Admins cannot disable, archive, or restore users directly. Please submit a Change Request for a Super User.',
+    );
+  }
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', targetUser.uid), {
     accountStatus: status,
@@ -2534,6 +2803,11 @@ export async function deleteUserAccount(
   targetUser: UserAccount,
   actor: UserAccount,
 ): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Admins cannot remove users directly. Please submit a Change Request for a Super User.',
+    );
+  }
   const batch = writeBatch(db);
   batch.delete(doc(db, 'users', targetUser.uid));
 
@@ -2601,8 +2875,10 @@ export async function provisionPlatformUserAccount(
   if (cleanRole === 'team_leader' && !cleanLeader) {
     throw new Error('Team Scope is required when assigning the Team Leader role.');
   }
-  if (cleanRole === 'super_user' && !isSuperUser(input.actor.role)) {
-    throw new Error('Only a Super User can assign the Super User role.');
+  if (!isEffectiveSuperUser(input.actor)) {
+    throw new Error(
+      'Only Super Users can create user logins or assign roles. Admins can submit a Change Request.',
+    );
   }
 
   const rawLogin = (input.loginOrEmail || '').trim().toLowerCase();
@@ -2812,35 +3088,27 @@ export async function fetchSignupInvite(
 export interface RegisterWithInviteParams {
   invite: SignupInvite;
   displayName: string;
-  email?: string;
-  password?: string;
-  method: 'password' | 'google';
+  email: string;
+  password: string;
+  method?: 'password';
 }
 
 export async function registerWithSignupInvite(
   params: RegisterWithInviteParams,
 ): Promise<UserAccount> {
-  const { invite, displayName, method } = params;
-  let user: User;
-
-  if (method === 'google') {
-    const provider = new GoogleAuthProvider();
-    const cred = await signInWithPopup(auth, provider);
-    user = cred.user;
-  } else {
-    if (!params.email || !params.password) {
-      throw new Error('Email and password are required for staff signup.');
-    }
-    const cred = await createUserWithEmailAndPassword(
-      auth,
-      params.email.trim(),
-      params.password,
-    );
-    user = cred.user;
-    await updateProfile(user, {
-      displayName: sanitizeStr(displayName, 120),
-    });
+  const { invite, displayName } = params;
+  if (!params.email || !params.password) {
+    throw new Error('Email and password are required for staff signup.');
   }
+  const cred = await createUserWithEmailAndPassword(
+    auth,
+    params.email.trim(),
+    params.password,
+  );
+  const user = cred.user;
+  await updateProfile(user, {
+    displayName: sanitizeStr(displayName, 120),
+  });
 
   const userRef = doc(db, 'users', user.uid);
   const now = serverTimestamp();
@@ -2967,19 +3235,46 @@ export interface ResetLedgerResult {
   deletedAgentUsers: number;
 }
 
+export async function fetchLinkedUserForSignupDetails(
+  ownerUid: string,
+): Promise<UserAccount | null> {
+  if (!ownerUid || ownerUid === 'public_signup') return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', ownerUid));
+    if (!snap.exists()) return null;
+    return snap.data() as UserAccount;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSignupDetailsByAgentId(
+  agentId: string,
+): Promise<SignupDetailsRecord | null> {
+  if (!agentId) return null;
+  try {
+    const snap = await getDoc(doc(db, 'signup_details', agentId));
+    if (!snap.exists()) return null;
+    return snap.data() as SignupDetailsRecord;
+  } catch {
+    return null;
+  }
+}
+
 export async function resetAllLedgerData(
   actor: UserAccount,
 ): Promise<ResetLedgerResult> {
-  if (actor.role !== 'admin') {
-    throw new Error('Only Administrators can clear the ledger database.');
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error('Only Super Users can clear the ledger database.');
   }
 
   try {
-    const [agentsSnap, confsSnap, docsSnap, logsSnap, agentUsersSnap, codesSnap, identitiesSnap] =
+    const [agentsSnap, confsSnap, docsSnap, signupDetailsSnap, logsSnap, agentUsersSnap, codesSnap, identitiesSnap] =
       await Promise.all([
         getDocs(collection(db, 'agents')),
         getDocs(collection(db, 'monthly_confirmations')),
         getDocs(collection(db, 'agent_documents')),
+        getDocs(collection(db, 'signup_details')).catch(() => ({ docs: [] })),
         getDocs(collection(db, 'audit_logs')),
         getDocs(query(collection(db, 'users'), where('role', '==', 'agent'))),
         getDocs(collection(db, 'agent_code_registry')),
@@ -2990,6 +3285,7 @@ export async function resetAllLedgerData(
       ...agentsSnap.docs.map((d) => d.ref),
       ...confsSnap.docs.map((d) => d.ref),
       ...docsSnap.docs.map((d) => d.ref),
+      ...signupDetailsSnap.docs.map((d) => d.ref),
       ...logsSnap.docs.map((d) => d.ref),
       ...agentUsersSnap.docs.map((d) => d.ref),
       ...codesSnap.docs.map((d) => d.ref),
@@ -3017,3 +3313,198 @@ export async function resetAllLedgerData(
     handleFirestoreError(error, OperationType.DELETE, 'agents/reset_demo');
   }
 }
+
+export interface CreateChangeRequestInput {
+  category: ChangeRequestCategory;
+  targetType: 'agent' | 'user';
+  targetId: string;
+  targetCode: string;
+  targetName: string;
+  targetEmail: string;
+  cerebusTeamLeader: string;
+  fieldSummary: string;
+  requestedChanges: string;
+  reason: string;
+}
+
+export async function createChangeRequest(
+  input: CreateChangeRequestInput,
+  actor: UserAccount,
+): Promise<string> {
+  if (!isAdminOrSuper(actor.role) && !isPrimarySuperUserAccount(actor)) {
+    throw new Error('Only Admins or Super Users can submit change requests.');
+  }
+
+  const fieldSummary = sanitizeStr(input.fieldSummary, 200);
+  const requestedChanges = sanitizeStr(input.requestedChanges, 1000);
+  const targetName = sanitizeStr(input.targetName, 200);
+  const targetId = sanitizeStr(input.targetId, 140) || 'system_access';
+  const targetCode = sanitizeStr(input.targetCode, 40) || 'REQUEST';
+  const targetEmail = sanitizeStr(input.targetEmail, FIELD_LIMITS.email);
+  const cerebusTeamLeader = sanitizeStr(input.cerebusTeamLeader, 120) || 'Operations';
+  const reason = sanitizeStr(input.reason, 500);
+
+  if (!fieldSummary || !requestedChanges || !targetName) {
+    throw new Error(
+      'Please specify the target, fields to update, and requested change details.',
+    );
+  }
+
+  const requestId = makeId('req');
+  const now = serverTimestamp();
+
+  const payload = {
+    requestId,
+    category: input.category,
+    status: 'pending' as const,
+    targetType: input.targetType,
+    targetId,
+    targetCode: targetCode.length >= 1 ? targetCode : 'REQUEST',
+    targetName,
+    targetEmail,
+    cerebusTeamLeader,
+    fieldSummary,
+    requestedChanges,
+    reason,
+    requestedByUid: actor.uid,
+    requestedByName: sanitizeStr(actor.displayName || actor.email, 120),
+    requestedByEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    requestedByRole: actor.role,
+    resolvedByUid: '',
+    resolvedByName: '',
+    resolvedAt: '',
+    resolutionNotes: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'change_requests', requestId), payload);
+
+  const logId = makeId('log');
+  const safeAgentCode = targetCode.length >= 2 ? targetCode : 'REQ';
+  const safeAgentName = targetName.length >= 2 ? targetName : `${targetName} Request`;
+  const safeAuditEmail =
+    targetEmail.length >= 3 ? targetEmail : sanitizeStr(actor.email, FIELD_LIMITS.email);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: now,
+    actorUid: actor.uid,
+    actorName: sanitizeStr(actor.displayName || actor.email, 120),
+    actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    actorRole: actor.role,
+    agentId: input.targetType === 'agent' ? targetId : 'system_access',
+    ownerUid: actor.uid,
+    emailAddress: safeAuditEmail,
+    agentCode: safeAgentCode,
+    agentName: safeAgentName,
+    cerebusTeamLeader,
+    actionType: 'change_request_created' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `${actor.displayName || actor.email} requested ${input.category.replace('_', ' ')} change for ${targetName} (${fieldSummary}).`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: fieldSummary,
+        previousValue: '(change requested)',
+        newValue: sanitizeStr(requestedChanges, 240),
+      },
+    ],
+  });
+
+  try {
+    await batch.commit();
+    return requestId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `change_requests/${requestId}`);
+  }
+}
+
+export async function resolveChangeRequest(
+  request: ChangeRequestRecord,
+  decision: 'approved' | 'rejected',
+  resolutionNotes: string,
+  actor: UserAccount,
+): Promise<void> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error('Only Super Users can approve or reject change requests.');
+  }
+  if (request.status !== 'pending') {
+    throw new Error('This change request has already been resolved.');
+  }
+
+  const nowIso = new Date().toISOString().slice(0, 19) + 'Z';
+  const notes = sanitizeStr(resolutionNotes, 500);
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'change_requests', request.requestId), {
+    status: decision,
+    resolvedByUid: actor.uid,
+    resolvedByName: sanitizeStr(actor.displayName || actor.email, 120),
+    resolvedAt: nowIso,
+    resolutionNotes: notes,
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeId('log');
+  const safeAgentCode = request.targetCode.length >= 2 ? request.targetCode : 'REQ';
+  const safeAgentName =
+    request.targetName.length >= 2 ? request.targetName : `${request.targetName} Request`;
+  const safeAuditEmail =
+    request.targetEmail && request.targetEmail.length >= 3
+      ? request.targetEmail
+      : sanitizeStr(actor.email, FIELD_LIMITS.email);
+
+  batch.set(doc(db, 'audit_logs', logId), {
+    logId,
+    timestamp: serverTimestamp(),
+    actorUid: actor.uid,
+    actorName: sanitizeStr(actor.displayName || actor.email, 120),
+    actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+    actorRole: actor.role,
+    agentId: request.targetType === 'agent' ? request.targetId : 'system_access',
+    ownerUid: actor.uid,
+    emailAddress: safeAuditEmail,
+    agentCode: safeAgentCode,
+    agentName: safeAgentName,
+    cerebusTeamLeader: request.cerebusTeamLeader || 'Operations',
+    actionType: 'change_request_resolved' as AuditActionType,
+    cycleMonth: '',
+    isLateAfterCutoff: false,
+    summary: sanitizeStr(
+      `${actor.displayName || actor.email} ${decision === 'approved' ? 'approved & marked completed' : 'rejected'} change request for ${request.targetName} (${request.fieldSummary}).`,
+      FIELD_LIMITS.summary,
+    ),
+    changes: [
+      {
+        field: 'Change Request Status',
+        previousValue: 'pending',
+        newValue: decision,
+      },
+      ...(notes
+        ? [
+            {
+              field: 'Resolution Notes',
+              previousValue: '(none)',
+              newValue: notes,
+            },
+          ]
+        : []),
+    ],
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `change_requests/${request.requestId}`,
+    );
+  }
+}
+

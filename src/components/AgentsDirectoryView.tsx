@@ -15,6 +15,7 @@ import { removeAllAgents } from '../services/ledgerService';
 import {
   AgentRecord,
   GEOGRAPHIC_AREAS,
+  isPrimarySuperUserAccount,
   isSuperUser,
   MonthlyConfirmation,
   OFFICIAL_TEAM_LEADERS,
@@ -76,7 +77,8 @@ export function AgentsDirectoryView({
   const [removingAll, setRemovingAll] = useState(false);
   const [removeAllError, setRemoveAllError] = useState('');
 
-  const actorIsSuper = isSuperUser(actor.role);
+  const actorCanManageBulkRemove =
+    isSuperUser(actor.role) || isPrimarySuperUserAccount(actor);
 
   const cycleConfMap = useMemo(() => {
     const map = new Map<string, MonthlyConfirmation>();
@@ -337,7 +339,7 @@ export function AgentsDirectoryView({
   };
 
   const handleConfirmRemoveAll = async () => {
-    if (!actorIsSuper || removingAll) return;
+    if (!actorCanManageBulkRemove || removingAll) return;
     if (confirmPhrase.trim().toUpperCase() !== 'REMOVE ALL') {
       setRemoveAllError('Type REMOVE ALL to confirm deleting all agent records.');
       return;
@@ -349,7 +351,7 @@ export function AgentsDirectoryView({
       setRemoveAllOpen(false);
       setConfirmPhrase('');
       onToast?.(
-        `Removed ${res.removedAgents} agent(s), ${res.removedConfirmations} banking record(s), and ${res.removedDocs} document(s).`,
+        `Removed ${res.removedAgents} agent(s), ${res.removedConfirmations} banking record(s), ${res.removedDocs} document(s), and ${res.removedUsers} agent profile(s).`,
       );
     } catch (err) {
       setRemoveAllError(
@@ -406,7 +408,7 @@ export function AgentsDirectoryView({
             <span>Export to CSV ({filteredAgents.length})</span>
           </button>
 
-          {actorIsSuper && agents.length > 0 && (
+          {actorCanManageBulkRemove && agents.length > 0 && (
             <button
               type="button"
               onClick={() => {
