@@ -14,6 +14,7 @@
 7. **Strict Temporal & Boundary Enforcement**: Creation timestamps (`timestamp`, `createdAt`, `submittedAt`, `uploadedAt`) and update timestamps (`updatedAt`) must equal `request.time`. Every string field has strict `.size()` caps, IDs match `^[a-zA-Z0-9_\-]+$`, and `changes` arrays are bounded (`<= 30`).
 8. **Scoped Signup Details Visibility**: `/signup_details/{agentId}` is strictly readable (`get` and `list`) only by Super Users (`super_user`) for all agents or by Team Leaders (`team_leader`) for agents matching their assigned `teamLeaderName`. Regular `admin` and `agent` accounts are denied read access.
 9. **Change Requests Workflow**: `/change_requests/{requestId}` allows Admins and Super Users to submit `pending` change requests (`requestedByUid == request.auth.uid`). Only Super Users (`super_user`) can resolve (`approved` / `rejected`) or delete change requests.
+10. **MTN EBU Prepaid Onboarding Applications Isolation**: `/mtn_applications/{applicationId}` binds every draft and submission to `ownerUid == request.auth.uid`, records the linked `cerebusAgentCode` and `cerebusTeamLeader`, rejects base64 document blobs inside the document, enforces server timestamps (`request.time`), locks non-super-user edits once `status == 'submitted'`, and restricts `delete` to `super_user` or the owning creator while still in `'draft'`.
 
 ## 2. Dirty Dozen Adversarial Payloads
 
@@ -32,6 +33,8 @@
 13. **Exhausted / Revoked Invite Replay**: User attempts to claim a `signup_invites/{inviteId}` with `active: false` or `usedCount >= maxUses`, or mismatches `role`. -> Expect `PERMISSION_DENIED`.
 14. **Cross-Team / Unauthorized Signup Details Read**: Regular `admin`, `agent`, or another team's `team_leader` attempts `get` or `list` on `/signup_details/{agentId}`. -> Expect `PERMISSION_DENIED`.
 15. **Unauthorized User/Agent Deletion or Request Resolution**: Regular `admin` attempts `delete` on `/users/{uid}` or `/agents/{agentId}`, or `update` on `/change_requests/{requestId}` to `'approved'`. -> Expect `PERMISSION_DENIED`.
+16. **Submitted MTN Onboarding Tampering**: Agent attempts to `update` or `delete` an `/mtn_applications/{id}` record after `status == 'submitted'`. -> Expect `PERMISSION_DENIED`.
+17. **Cross-Agent MTN Application Hijack**: Agent A attempts to read or list Agent B's `/mtn_applications/{id}` or set `ownerUid` to Agent B's UID. -> Expect `PERMISSION_DENIED`.
 
 
 

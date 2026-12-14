@@ -7,6 +7,8 @@ import {
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   AlertTriangle,
+  ArrowUpRight,
+  BriefcaseBusiness,
   CheckCircle2,
   ClipboardCheck,
   Contrast,
@@ -33,14 +35,17 @@ import { AgentSignupDetailsModal } from './components/AgentSignupDetailsModal';
 import { AgentsDirectoryView } from './components/AgentsDirectoryView';
 import { AgentSelfServiceView } from './components/AgentSelfServiceView';
 import { AuditTrailView } from './components/AuditTrailView';
+import { CerebusAnimatedLogo } from './components/CerebusAnimatedLogo';
 import { CerebusLoader } from './components/CerebusLoader';
 import { ChangeRequestModal } from './components/ChangeRequestModal';
 import { ChangeRequestsView } from './components/ChangeRequestsView';
+import { DatabasePausedView } from './components/DatabasePausedView';
 import { DocumentPreviewModal } from './components/DocumentPreviewModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InviteSignupPortal } from './components/InviteSignupPortal';
 import { LoginGate } from './components/LoginGate';
 import { MonthlyConfirmModal } from './components/MonthlyConfirmModal';
+import { MtnWorkspace } from './components/mtn/MtnWorkspace';
 import { OverviewView } from './components/OverviewView';
 import { PaymentVerificationView } from './components/PaymentVerificationView';
 import {
@@ -50,7 +55,14 @@ import {
 import { SignupDetailsView } from './components/SignupDetailsView';
 import { SignupLinkModal } from './components/SignupLinkModal';
 import { TeamAccessView } from './components/TeamAccessView';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  ensureFirestoreOnline,
+  handleFirestoreError,
+  IS_DATABASE_PAUSED,
+  OperationType,
+} from './firebase';
 import {
   ensureUserProfile,
   purgeLegacySeededData,
@@ -114,6 +126,9 @@ function LedgerDashboard() {
   const [cleanupChecked, setCleanupChecked] = useState(false);
   const [registriesSynced, setRegistriesSynced] = useState(false);
 
+  const [activeApp, setActiveApp] = useState<'cerebus' | 'mtn_onboarding'>(
+    'cerebus',
+  );
   const [activeView, setActiveView] = useState<NavView>('overview');
   const [activeCycle] = useState<string>(() => getCurrentCycleMonth());
 
@@ -177,7 +192,11 @@ function LedgerDashboard() {
   }, [toastMessage]);
 
   useEffect(() => {
-    if (isInviteSignupMode) return;
+    if (IS_DATABASE_PAUSED || isInviteSignupMode) {
+      setAuthReady(true);
+      setDataLoading(false);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         setUserAccount(null);
@@ -209,7 +228,7 @@ function LedgerDashboard() {
 
   // Firestore real-time listeners (only attached once authenticated in dashboard mode)
   useEffect(() => {
-    if (!userAccount || isInviteSignupMode) return;
+    if (IS_DATABASE_PAUSED || !userAccount || isInviteSignupMode) return;
 
     const isInactiveAccount =
       userAccount.accountStatus === 'disabled' ||
@@ -226,6 +245,23 @@ function LedgerDashboard() {
     }
 
     const unsubs: (() => void)[] = [];
+
+    const reportListenerError = (
+      err: unknown,
+      operationType: OperationType,
+      path: string,
+    ) => {
+      try {
+        handleFirestoreError(err, operationType, path);
+      } catch (wrapped) {
+        setAuthError(
+          wrapped instanceof Error
+            ? wrapped.message
+            : `Unable to load ${path}.`,
+        );
+        setDataLoading(false);
+      }
+    };
 
     // Always watch the signed-in user's profile doc for live role/status changes
     unsubs.push(
@@ -249,7 +285,7 @@ function LedgerDashboard() {
           }
         },
         (err) =>
-          handleFirestoreError(
+          reportListenerError(
             err,
             OperationType.GET,
             `users/${userAccount.uid}`,
@@ -264,23 +300,6 @@ function LedgerDashboard() {
     }
 
     setDataLoading(true);
-
-    const reportListenerError = (
-      err: unknown,
-      operationType: OperationType,
-      path: string,
-    ) => {
-      try {
-        handleFirestoreError(err, operationType, path);
-      } catch (wrapped) {
-        setAuthError(
-          wrapped instanceof Error
-            ? wrapped.message
-            : `Unable to load ${path}.`,
-        );
-        setDataLoading(false);
-      }
-    };
 
     const buildQuery = (colName: string) => {
       const colRef = collection(db, colName);
@@ -445,10 +464,15 @@ function LedgerDashboard() {
   );
 
   const selfAgent = useMemo(() => {
-    if (!userAccount || userAccount.role !== 'agent') return null;
+    if (!userAccount) return null;
+    if (userAccount.role !== 'agent' && userAccount.role !== 'team_leader') {
+      return null;
+    }
     return (
       agents.find(
         (a) =>
+          (userAccount.linkedAgentId &&
+            a.agentId === userAccount.linkedAgentId) ||
           a.ownerUid === userAccount.uid ||
           a.emailAddress.toLowerCase() === userAccount.email.toLowerCase(),
       ) || null
@@ -461,6 +485,7 @@ function LedgerDashboard() {
     setAuthError('');
     setAuthReady(false);
     try {
+      await ensureFirestoreOnline();
       const profile = await ensureUserProfile(fbUser);
       setUserAccount(profile);
     } catch (err) {
@@ -471,6 +496,19 @@ function LedgerDashboard() {
       setAuthReady(true);
     }
   };
+
+  useEffect(() => {
+    if (!authError || userAccount || !auth.currentUser) return;
+    const handleBackOnline = () => {
+      void handleRetryProfileLoad();
+    };
+    window.addEventListener('online', handleBackOnline);
+    return () => window.removeEventListener('online', handleBackOnline);
+  }, [authError, userAccount]);
+
+  if (IS_DATABASE_PAUSED) {
+    return <DatabasePausedView />;
+  }
 
   if (isInviteSignupMode) {
     return <InviteSignupPortal />;
@@ -628,8 +666,36 @@ function LedgerDashboard() {
     navItems.find((item) => item.id === activeView)?.label || 'Overview';
 
   const handleSignOut = async () => {
+    setActiveApp('cerebus');
     await signOut(auth);
   };
+
+  if (activeApp === 'mtn_onboarding') {
+    return (
+      <>
+        <MtnWorkspace
+          actor={userAccount}
+          selfAgent={selfAgent}
+          agents={agents}
+          confirmations={confirmations}
+          activeCycle={activeCycle}
+          onReturnToCerebus={() => setActiveApp('cerebus')}
+          onExpandPhoto={(photo) => setExpandedPhoto(photo)}
+          onToast={showToast}
+        />
+        <PhotoLightboxModal
+          target={expandedPhoto}
+          onClose={() => setExpandedPhoto(null)}
+        />
+        {toastMessage && (
+          <div className="fixed bottom-5 right-5 z-50 bg-slate-900 text-white px-4 py-3 rounded-xl border border-slate-700 flex items-center gap-2.5 max-w-md shadow-lg">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="text-xs font-medium">{toastMessage}</span>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -655,12 +721,7 @@ function LedgerDashboard() {
           }`}
         >
           <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
-            <img
-              src="/assets/aistudio/image_3b1feb10.png"
-              alt="Cerebus Cyber Forensics"
-              referrerPolicy="no-referrer"
-              className="h-9 w-auto object-contain cerebus-brand-logo"
-            />
+            <CerebusAnimatedLogo variant="horizontal" size="md" />
             <button
               type="button"
               onClick={() => setNavDrawerOpen(false)}
@@ -694,6 +755,26 @@ function LedgerDashboard() {
                 </button>
               );
             })}
+
+            <div className="pt-3 mt-3 border-t border-slate-200">
+              <div className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Connected App
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNavDrawerOpen(false);
+                  setActiveApp('mtn_onboarding');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-bold text-[#1A1A1A] bg-[#FFCB05] hover:bg-[#F5B700] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <BriefcaseBusiness className="w-4 h-4 shrink-0" />
+                  <span className="truncate">MTN Skhokho Onboarding</span>
+                </span>
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
           </nav>
 
           {isStaff && (
@@ -820,11 +901,10 @@ function LedgerDashboard() {
               <Menu className="w-4 h-4" />
               <span className="hidden sm:inline">Menu</span>
             </button>
-            <img
-              src="/assets/aistudio/image_3b1feb10.png"
-              alt="Cerebus Cyber Forensics"
-              referrerPolicy="no-referrer"
-              className="h-7 w-auto object-contain hidden md:block shrink-0 cerebus-brand-logo"
+            <CerebusAnimatedLogo
+              variant="horizontal"
+              size="sm"
+              className="hidden md:inline-flex shrink-0"
             />
             <span className="hidden md:inline-block h-4 w-px bg-slate-200 shrink-0" />
             <div className="flex items-center gap-2 text-sm truncate">
@@ -838,7 +918,16 @@ function LedgerDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveApp('mtn_onboarding')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-[#1A1A1A] bg-[#FFCB05] hover:bg-[#F5B700] rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <BriefcaseBusiness className="w-3.5 h-3.5" />
+              <span>MTN Skhokho Onboarding</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
             {isStaff && (
               <button
                 type="button"

@@ -7,7 +7,9 @@ import {
   FileText,
   KeyRound,
   Loader2,
+  Mail,
   MapPin,
+  RefreshCw,
   ShieldCheck,
   User,
   UserCheck,
@@ -16,6 +18,8 @@ import {
 import {
   fetchLinkedUserForSignupDetails,
   fetchSignupDetailsByAgentId,
+  issueFreshAgentPortalCredentials,
+  sendAgentPasswordReset,
 } from '../services/ledgerService';
 import {
   AGENT_LOGIN_DOMAIN,
@@ -102,10 +106,17 @@ export function AgentSignupDetailsModal({
   const [revealPassword, setRevealPassword] = useState(false);
   const [revealBankAcct, setRevealBankAcct] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [resetEmailBusy, setResetEmailBusy] = useState(false);
+  const [resetEmailSentTo, setResetEmailSentTo] = useState('');
+  const [confirmIssueNew, setConfirmIssueNew] = useState(false);
+  const [issuingCreds, setIssuingCreds] = useState(false);
+  const [credError, setCredError] = useState('');
+
+  const actorIsSuper =
+    isSuperUser(actor.role) || isPrimarySuperUserAccount(actor);
 
   const canAccess =
-    isSuperUser(actor.role) ||
-    isPrimarySuperUserAccount(actor) ||
+    actorIsSuper ||
     (actor.role === 'team_leader' &&
       Boolean(actor.teamLeaderName) &&
       actor.teamLeaderName === agent.cerebusTeamLeader);
@@ -117,6 +128,13 @@ export function AgentSignupDetailsModal({
   useEffect(() => {
     setFetchedUser(initialLinkedUser ?? null);
   }, [initialLinkedUser, agent.agentId]);
+
+  useEffect(() => {
+    setRevealPassword(false);
+    setResetEmailSentTo('');
+    setConfirmIssueNew(false);
+    setCredError('');
+  }, [agent.agentId]);
 
   useEffect(() => {
     if (!canAccess) return;
@@ -173,6 +191,11 @@ export function AgentSignupDetailsModal({
   const authEmail = detail?.authEmail || user?.email || agent.emailAddress;
   const tempPassword = detail?.initialTempPassword || '';
   const sourceMeta = getSourceMeta(detail?.signupSource);
+  const canSendResetEmail = Boolean(
+    authEmail &&
+      authEmail.includes('@') &&
+      !authEmail.toLowerCase().endsWith(`@${AGENT_LOGIN_DOMAIN.toLowerCase()}`),
+  );
 
   const handleCopy = (label: string, value: string) => {
     if (!value) return;
@@ -183,6 +206,50 @@ export function AgentSignupDetailsModal({
         setCopiedField((prev) => (prev === label ? null : prev));
       }, 2000);
     });
+  };
+
+  const handleSendPasswordReset = async () => {
+    if (!canSendResetEmail || resetEmailBusy) return;
+    setCredError('');
+    setResetEmailBusy(true);
+    try {
+      await sendAgentPasswordReset(authEmail);
+      setResetEmailSentTo(authEmail);
+      onToast?.(`Password reset link sent to ${authEmail}.`);
+    } catch (err) {
+      setCredError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to send password reset email.',
+      );
+    } finally {
+      setResetEmailBusy(false);
+    }
+  };
+
+  const handleIssueFreshCredentials = async () => {
+    if (!actorIsSuper || issuingCreds) return;
+    setCredError('');
+    setIssuingCreds(true);
+    try {
+      const issued = await issueFreshAgentPortalCredentials(agent, actor);
+      setFetchedDetail(issued.signupDetail);
+      setFetchedUser(issued.user);
+      setRevealPassword(true);
+      setConfirmIssueNew(false);
+      setResetEmailSentTo('');
+      onToast?.(
+        `Issued new portal login (${issued.credentials.loginUsername}) for ${agent.cerebusAgentCode}.`,
+      );
+    } catch (err) {
+      setCredError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to generate new portal credentials.',
+      );
+    } finally {
+      setIssuingCreds(false);
+    }
   };
 
   return (
@@ -376,11 +443,88 @@ export function AgentSignupDetailsModal({
                       </button>
                     </>
                   ) : (
-                    <span className="text-xs text-slate-500">
-                      Not stored for earlier signups
-                    </span>
+                    <div className="w-full space-y-2">
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        Not stored (earlier signup or user-chosen password).
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canSendResetEmail && (
+                          <button
+                            type="button"
+                            disabled={resetEmailBusy || issuingCreds}
+                            onClick={() => void handleSendPasswordReset()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#0812B8] bg-blue-50 hover:bg-blue-100 border border-blue-200 disabled:opacity-50 rounded cursor-pointer"
+                          >
+                            {resetEmailBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Mail className="w-3 h-3" />
+                            )}
+                            <span>
+                              {resetEmailBusy ? 'Sending...' : 'Send Reset Email'}
+                            </span>
+                          </button>
+                        )}
+                        {actorIsSuper && !confirmIssueNew && (
+                          <button
+                            type="button"
+                            disabled={issuingCreds || resetEmailBusy}
+                            onClick={() => setConfirmIssueNew(true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 disabled:opacity-50 rounded cursor-pointer"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Issue Temp Password</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   )}
                 </div>
+
+                {resetEmailSentTo && (
+                  <p className="text-[11px] text-emerald-700 mt-2">
+                    Password reset link sent to{' '}
+                    <span className="font-mono">{resetEmailSentTo}</span>.
+                  </p>
+                )}
+
+                {credError && (
+                  <p className="text-[11px] text-red-700 mt-2">{credError}</p>
+                )}
+
+                {actorIsSuper && confirmIssueNew && (
+                  <div className="mt-2.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg space-y-2">
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      This generates a new portal username and visible temporary password linked to{' '}
+                      <span className="font-semibold">{agent.cerebusAgentCode}</span>.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={issuingCreds}
+                        onClick={() => void handleIssueFreshCredentials()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded cursor-pointer"
+                      >
+                        {issuingCreds && (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        )}
+                        <span>
+                          {issuingCreds
+                            ? 'Generating...'
+                            : 'Confirm & Reveal'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={issuingCreds}
+                        onClick={() => setConfirmIssueNew(false)}
+                        className="px-2 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

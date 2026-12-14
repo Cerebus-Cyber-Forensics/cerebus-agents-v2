@@ -1,0 +1,10 @@
+{
+  "name": "MTN EBU Prepaid Onboarding",
+  "description": "MTN Business Prepaid agent onboarding portal with 5-step registration wizard, live ID camera capture, Express gateway proxy, and Firestore applications dashboard.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

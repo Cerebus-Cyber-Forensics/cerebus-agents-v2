@@ -1,0 +1,105 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true && (
+          request.auth.token.email == 'sikhosana.ts@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (request.auth != null && request.auth.token.email_verified == true && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isAdmin() &&
+        request.resource.data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        request.resource.data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        request.resource.data.email is string && request.resource.data.email.size() <= 200 &&
+        request.resource.data.role == 'admin' &&
+        request.resource.data.createdAt == request.time;
+      allow update: if isValidId(adminId) && isAdmin() &&
+        request.resource.data.keys().hasAll(['email', 'role', 'createdAt']) &&
+        request.resource.data.keys().hasOnly(['email', 'role', 'createdAt']) &&
+        request.resource.data.email is string && request.resource.data.email.size() <= 200 &&
+        request.resource.data.role == 'admin' &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    match /applications/{applicationId} {
+      function isValidApp(data, docId) {
+        return data.keys().hasAll([
+          'id', 'ownerUid', 'ownerEmail', 'status', 'currentStep',
+          'gatewayMode', 'applicationRef', 'agentDetails', 'simDetails',
+          'customerDetails', 'businessDetails', 'documents', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerEmail', 'status', 'currentStep',
+          'gatewayMode', 'applicationRef', 'agentDetails', 'simDetails',
+          'customerDetails', 'businessDetails', 'documents', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == docId && data.id.size() <= 80 &&
+        data.ownerUid is string && data.ownerUid.size() <= 128 &&
+        data.ownerEmail is string && data.ownerEmail.size() <= 200 &&
+        data.status in ['draft', 'submitted'] &&
+        data.currentStep in [
+          's-agent', 's-sim', 's-otp', 's-role', 's-personal',
+          's-verify-method', 's-take-photo', 's-upload-id',
+          's-review-photo', 's-business', 's-success'
+        ] &&
+        data.gatewayMode in ['live', 'demo', 'offline'] &&
+        data.applicationRef is string && data.applicationRef.size() <= 120 &&
+        data.agentDetails is map && data.simDetails is map &&
+        data.customerDetails is map && data.businessDetails is map &&
+        data.documents is map &&
+        data.createdAt is timestamp && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(applicationId) && (
+        (request.auth != null && resource.data.ownerUid == request.auth.uid) ||
+        isAdmin()
+      );
+      allow list: if isAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isValidId(applicationId) &&
+        request.auth != null &&
+        isValidApp(request.resource.data, applicationId) &&
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+
+      allow update: if isValidId(applicationId) &&
+        request.auth != null &&
+        isValidApp(request.resource.data, applicationId) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.ownerUid == resource.data.ownerUid &&
+        request.resource.data.createdAt == resource.data.createdAt &&
+        request.resource.data.updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            resource.data.ownerUid == request.auth.uid &&
+            resource.data.status == 'draft' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'currentStep', 'gatewayMode', 'applicationRef',
+              'agentDetails', 'simDetails', 'customerDetails',
+              'businessDetails', 'documents', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(applicationId) && (
+        isAdmin() || (request.auth != null && resource.data.ownerUid == request.auth.uid && resource.data.status == 'draft')
+      );
+    }
+  }
+}

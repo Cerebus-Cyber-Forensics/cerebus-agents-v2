@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import {
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+} from 'firebase/auth';
 import {
   ArrowRight,
   CheckCircle2,
@@ -12,6 +15,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase';
 import { ADMIN_LOGIN_EMAIL, AGENT_LOGIN_DOMAIN } from '../types';
+import { CerebusAnimatedLogo } from './CerebusAnimatedLogo';
 
 function resolveLoginEmail(usernameOrEmail: string): string {
   const trimmed = usernameOrEmail.trim().toLowerCase();
@@ -29,11 +33,14 @@ export function LoginGate() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetMessage, setResetMessage] = useState('');
   const [error, setError] = useState('');
 
   const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setResetMessage('');
 
     const resolvedEmail = resolveLoginEmail(username);
     if (!resolvedEmail || !resolvedEmail.includes('@')) {
@@ -74,17 +81,43 @@ export function LoginGate() {
     }
   };
 
+  const handleForgotPassword = async () => {
+    setError('');
+    setResetMessage('');
+    const resolvedEmail = resolveLoginEmail(username);
+    if (!resolvedEmail || !resolvedEmail.includes('@')) {
+      setError('Enter your email address in the field above first.');
+      return;
+    }
+    if (resolvedEmail.endsWith(`@${AGENT_LOGIN_DOMAIN.toLowerCase()}`)) {
+      setError(
+        'Portal usernames do not receive reset emails. Ask your Team Leader or Super User for a new temporary password.',
+      );
+      return;
+    }
+    setSendingReset(true);
+    try {
+      await sendPasswordResetEmail(auth, resolvedEmail);
+      setResetMessage(
+        `Password reset instructions sent to ${resolvedEmail}. Check your inbox (and spam folder).`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to send password reset email.',
+      );
+    } finally {
+      setSendingReset(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
       <header className="w-full border-b border-slate-200 bg-white">
         <div className="max-w-6xl mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
           <div className="flex items-center gap-3 shrink-0">
-            <img
-              src="/assets/aistudio/image_3b1feb10.png"
-              alt="Cerebus Cyber Forensics"
-              referrerPolicy="no-referrer"
-              className="h-9 w-auto object-contain cerebus-brand-logo"
-            />
+            <CerebusAnimatedLogo variant="horizontal" size="md" />
           </div>
         </div>
       </header>
@@ -143,6 +176,12 @@ export function LoginGate() {
               </div>
             )}
 
+            {resetMessage && (
+              <div className="p-3 bg-emerald-950/70 border border-emerald-700/60 rounded-lg text-xs text-emerald-200">
+                {resetMessage}
+              </div>
+            )}
+
             <form onSubmit={handlePasswordSignIn} className="space-y-4">
               <div>
                 <label
@@ -163,12 +202,22 @@ export function LoginGate() {
               </div>
 
               <div>
-                <label
-                  htmlFor="login-password"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
-                >
-                  Password
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-xs font-medium text-slate-300"
+                  >
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    disabled={sendingReset || signingIn}
+                    onClick={() => void handleForgotPassword()}
+                    className="text-[11px] font-medium text-blue-300 hover:text-blue-200 hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    {sendingReset ? 'Sending reset...' : 'Forgot password?'}
+                  </button>
+                </div>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input

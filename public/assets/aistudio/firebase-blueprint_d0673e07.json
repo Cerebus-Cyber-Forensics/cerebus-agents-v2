@@ -1,0 +1,128 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized portal administrator record",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "OnboardingApplication": {
+      "title": "OnboardingApplication",
+      "description": "Agent-assisted MTN Business Prepaid onboarding draft or submitted application",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "submitted"]
+        },
+        "currentStep": {
+          "type": "string",
+          "enum": [
+            "s-agent",
+            "s-sim",
+            "s-otp",
+            "s-role",
+            "s-personal",
+            "s-verify-method",
+            "s-take-photo",
+            "s-upload-id",
+            "s-review-photo",
+            "s-business",
+            "s-success"
+          ]
+        },
+        "gatewayMode": {
+          "type": "string",
+          "enum": ["live", "demo", "offline"]
+        },
+        "applicationRef": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "agentDetails": {
+          "type": "object"
+        },
+        "simDetails": {
+          "type": "object"
+        },
+        "customerDetails": {
+          "type": "object"
+        },
+        "businessDetails": {
+          "type": "object"
+        },
+        "documents": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "ownerEmail",
+        "status",
+        "currentStep",
+        "gatewayMode",
+        "applicationRef",
+        "agentDetails",
+        "simDetails",
+        "customerDetails",
+        "businessDetails",
+        "documents",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Authorized admin records for dashboard oversight"
+    },
+    "/applications/{applicationId}": {
+      "schema": {
+        "$ref": "#/entities/OnboardingApplication"
+      },
+      "description": "Agent-owned MTN Business Prepaid onboarding drafts and submitted applications"
+    }
+  }
+}

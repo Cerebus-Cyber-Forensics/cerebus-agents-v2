@@ -26,6 +26,12 @@
   }
 }
 
+:root {
+  --cerebus-logo-ink: #070d3a;
+  --cerebus-logo-cobalt: #0011e8;
+  --cerebus-logo-deep: #020873;
+}
+
 @keyframes cerebus-scan {
   0%, 100% {
     opacity: 0.28;
@@ -34,6 +40,43 @@
   50% {
     opacity: 1;
     transform: translateX(1.5px);
+  }
+}
+
+@keyframes cerebus-stripe-wave {
+  0%, 100% {
+    opacity: 0.88;
+    transform: translateX(0px);
+  }
+  35% {
+    opacity: 1;
+    transform: translateX(1.2px);
+    filter: brightness(1.18);
+  }
+  70% {
+    opacity: 0.82;
+    transform: translateX(-0.6px);
+  }
+}
+
+@keyframes cerebus-stripe-wave-active {
+  0%, 100% {
+    opacity: 0.45;
+    transform: translateX(-1.5px);
+  }
+  45% {
+    opacity: 1;
+    transform: translateX(1.8px);
+    filter: brightness(1.25);
+  }
+}
+
+@keyframes cerebus-hex-sheen {
+  0% {
+    transform: translateX(-130%);
+  }
+  40%, 100% {
+    transform: translateX(160%);
   }
 }
 
@@ -50,12 +93,35 @@
   animation: cerebus-scan 1.3s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
+.cerebus-stripe-bar {
+  animation: cerebus-stripe-wave 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cerebus-stripe-bar--active {
+  animation: cerebus-stripe-wave-active 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cerebus-logo-group:hover .cerebus-stripe-bar {
+  animation-duration: 1.5s;
+}
+
+.cerebus-hex-sheen {
+  animation: cerebus-hex-sheen 4.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 .cerebus-progress-bar {
   animation: cerebus-progress 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cerebus-scan-line,
+  .cerebus-stripe-bar,
+  .cerebus-stripe-bar--active,
+  .cerebus-hex-sheen,
   .cerebus-progress-bar {
     animation: none;
   }
@@ -73,10 +139,16 @@ html[data-theme="black"] body {
   color: #f4f4f5;
 }
 
+html[data-theme="black"] {
+  --cerebus-logo-ink: #f4f4f5;
+  --cerebus-logo-cobalt: #3b82f6;
+  --cerebus-logo-deep: #1d4ed8;
+}
+
 html[data-theme="black"] .cerebus-brand-logo {
-  background-color: #ffffff;
-  padding: 0.25rem 0.5rem;
-  border-radius: 0.5rem;
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
 }
 
 html[data-theme="black"] .bg-slate-50,
@@ -220,6 +292,12 @@ html[data-theme="bw"] {
 html[data-theme="bw"] body {
   background-color: #f4f4f5;
   color: #09090b;
+}
+
+html[data-theme="bw"] {
+  --cerebus-logo-ink: #09090b;
+  --cerebus-logo-cobalt: #18181b;
+  --cerebus-logo-deep: #09090b;
 }
 
 html[data-theme="bw"] .cerebus-brand-logo {

@@ -12,6 +12,11 @@ service cloud.firestore {
     // Global Primitives & Role Helpers
     // -------------------------------------------------------------------------
 
+    // Database Pause Switch: set to `true` to resume normal database operations.
+    function isDatabaseActive() {
+      return true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 140 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -459,12 +464,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMtnApplication(data) {
+      return data.keys().toSet().hasAll([
+          'id', 'ownerUid', 'ownerEmail', 'cerebusAgentId', 'cerebusAgentCode',
+          'cerebusTeamLeader', 'status', 'currentStep', 'gatewayMode',
+          'applicationRef', 'agentDetails', 'simDetails', 'customerDetails',
+          'businessDetails', 'documents', 'createdAt', 'updatedAt'
+        ].toSet())
+        && data.keys().toSet().hasOnly([
+          'id', 'ownerUid', 'ownerEmail', 'cerebusAgentId', 'cerebusAgentCode',
+          'cerebusTeamLeader', 'status', 'currentStep', 'gatewayMode',
+          'applicationRef', 'agentDetails', 'simDetails', 'customerDetails',
+          'businessDetails', 'documents', 'createdAt', 'updatedAt'
+        ].toSet())
+        && isValidId(data.id) && data.id.size() <= 80
+        && isReqStr(data.ownerUid, 1, 128)
+        && isStr(data.ownerEmail, 200)
+        && isStr(data.cerebusAgentId, 128)
+        && isStr(data.cerebusAgentCode, 40)
+        && isStr(data.cerebusTeamLeader, 120)
+        && data.status in ['draft', 'submitted']
+        && data.currentStep in [
+          's-agent', 's-sim', 's-otp', 's-role', 's-personal',
+          's-verify-method', 's-take-photo', 's-upload-id',
+          's-review-photo', 's-business', 's-success'
+        ]
+        && data.gatewayMode in ['live', 'demo', 'offline']
+        && isStr(data.applicationRef, 120)
+        && data.agentDetails is map
+        && data.simDetails is map
+        && data.customerDetails is map
+        && data.businessDetails is map
+        && data.documents is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
 
     match /users/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(uid) && (
         request.auth.uid == uid ||
         isAdmin() ||
         (
@@ -476,9 +517,10 @@ service cloud.firestore {
           isTeamLeaderFor(agentDoc(existing().linkedAgentId).cerebusTeamLeader)
         )
       );
-      allow list: if isAdmin();
+      allow list: if isDatabaseActive() && isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(uid)
         && isValidUserAccount(incoming())
         && request.auth.uid == uid
@@ -491,7 +533,8 @@ service cloud.firestore {
           isClaimingValidInvite(incoming())
         );
 
-      allow update: if isSignedIn()
+      allow update: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(uid)
         && isValidUserAccount(incoming())
         && incoming().uid == existing().uid
@@ -506,23 +549,24 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSuperUser() && isValidId(uid);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidId(uid);
     }
 
     match /agents/{agentId} {
-      allow get: if isSignedIn() && isValidId(agentId) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(agentId) && (
         isAdmin() ||
         isTeamLeaderFor(existing().cerebusTeamLeader) ||
         isAgentRecordOwner(existing())
       );
 
-      allow list: if isSignedIn() && (
+      allow list: if isDatabaseActive() && isSignedIn() && (
         isAdmin() ||
         isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
         isAgentRecordOwner(resource.data)
       );
 
-      allow create: if isValidId(agentId)
+      allow create: if isDatabaseActive()
+        && isValidId(agentId)
         && isValidAgentRecord(incoming())
         && incoming().agentId == agentId
         && incoming().timestamp == request.time
@@ -543,7 +587,8 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isSignedIn()
+      allow update: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(agentId)
         && isValidAgentRecord(incoming())
         && incoming().agentId == existing().agentId
@@ -615,7 +660,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(agentId) && (
+      allow delete: if isDatabaseActive() && isValidId(agentId) && (
         isSuperUser() ||
         (
           isSignedIn()
@@ -633,19 +678,20 @@ service cloud.firestore {
     }
 
     match /monthly_confirmations/{confirmationId} {
-      allow get: if isSignedIn() && isValidId(confirmationId) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(confirmationId) && (
         isAdmin() ||
         isTeamLeaderFor(existing().cerebusTeamLeader) ||
         isAgentRecordOwner(existing())
       );
 
-      allow list: if isSignedIn() && (
+      allow list: if isDatabaseActive() && isSignedIn() && (
         isAdmin() ||
         isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
         isAgentRecordOwner(resource.data)
       );
 
-      allow create: if isValidId(confirmationId)
+      allow create: if isDatabaseActive()
+        && isValidId(confirmationId)
         && isValidMonthlyConfirmation(incoming())
         && incoming().confirmationId == confirmationId
         && incoming().submittedAt == request.time
@@ -669,7 +715,8 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isSignedIn()
+      allow update: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(confirmationId)
         && isValidMonthlyConfirmation(incoming())
         && incoming().confirmationId == existing().confirmationId
@@ -703,19 +750,20 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isSuperUser() && isValidId(confirmationId);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidId(confirmationId);
     }
 
     match /agent_documents/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(docId) && (
         isAdmin() ||
         isTeamLeaderFor(existing().cerebusTeamLeader) ||
         isAgentRecordOwner(existing())
       );
 
-      allow list: if isAdmin();
+      allow list: if isDatabaseActive() && isAdmin();
 
-      allow create: if isValidId(docId)
+      allow create: if isDatabaseActive()
+        && isValidId(docId)
         && isValidAgentDocument(incoming())
         && incoming().docId == docId
         && incoming().uploadedAt == request.time
@@ -734,7 +782,7 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if isValidId(docId) && (
+      allow delete: if isDatabaseActive() && isValidId(docId) && (
         isSuperUser() ||
         (
           isSignedIn()
@@ -745,19 +793,20 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
-      allow get: if isSignedIn() && isValidId(logId) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(logId) && (
         isAdmin() ||
         isTeamLeaderFor(existing().cerebusTeamLeader) ||
         isAgentRecordOwner(existing())
       );
 
-      allow list: if isSignedIn() && (
+      allow list: if isDatabaseActive() && isSignedIn() && (
         isAdmin() ||
         isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
         isAgentRecordOwner(resource.data)
       );
 
-      allow create: if isValidId(logId)
+      allow create: if isDatabaseActive()
+        && isValidId(logId)
         && isValidAuditLog(incoming())
         && incoming().logId == logId
         && incoming().timestamp == request.time
@@ -789,14 +838,14 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if isSuperUser() && isValidId(logId);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidId(logId);
     }
 
     match /signup_invites/{inviteId} {
-      allow get: if isValidId(inviteId);
-      allow list: if isAdmin();
-      allow create, delete: if isSuperUser() && isValidId(inviteId);
-      allow update: if isValidId(inviteId) && (
+      allow get: if isDatabaseActive() && isValidId(inviteId);
+      allow list: if isDatabaseActive() && isAdmin();
+      allow create, delete: if isDatabaseActive() && isSuperUser() && isValidId(inviteId);
+      allow update: if isDatabaseActive() && isValidId(inviteId) && (
         (
           isSignedIn()
           && existing().active == true
@@ -811,13 +860,14 @@ service cloud.firestore {
     }
 
     match /bank_registry/{bankKey} {
-      allow get, list: if isSignedIn();
-      allow create, update, delete: if isSignedIn();
+      allow get, list: if isDatabaseActive() && isSignedIn();
+      allow create, update, delete: if isDatabaseActive() && isSignedIn();
     }
 
     match /agent_code_registry/{agentCode} {
-      allow get, list: if true;
-      allow create: if isSignedIn()
+      allow get, list: if isDatabaseActive();
+      allow create: if isDatabaseActive()
+        && isSignedIn()
         && isValidAgentCodeKey(agentCode)
         && isValidAgentCodeRegistry(incoming())
         && incoming().agentCode == agentCode
@@ -831,13 +881,14 @@ service cloud.firestore {
           isAdmin()
         );
       allow update: if false;
-      allow delete: if isSuperUser() && isValidAgentCodeKey(agentCode);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidAgentCodeKey(agentCode);
     }
 
     match /identity_registry/{identityKey} {
-      allow get: if isValidIdentityKey(identityKey);
-      allow list: if isAdmin();
-      allow create: if isSignedIn()
+      allow get: if isDatabaseActive() && isValidIdentityKey(identityKey);
+      allow list: if isDatabaseActive() && isAdmin();
+      allow create: if isDatabaseActive()
+        && isSignedIn()
         && isValidIdentityKey(identityKey)
         && isValidIdentityRegistry(incoming())
         && incoming().identityKey == identityKey
@@ -851,7 +902,7 @@ service cloud.firestore {
           isAdmin()
         );
       allow update: if false;
-      allow delete: if isSignedIn() && isValidIdentityKey(identityKey) && (
+      allow delete: if isDatabaseActive() && isSignedIn() && isValidIdentityKey(identityKey) && (
         isSuperUser() ||
         existing().ownerUid == request.auth.uid ||
         (
@@ -862,17 +913,18 @@ service cloud.firestore {
     }
 
     match /signup_details/{agentId} {
-      allow get: if isSignedIn() && isValidId(agentId) && (
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(agentId) && (
         isSuperUser() ||
         isTeamLeaderFor(existing().cerebusTeamLeader)
       );
 
-      allow list: if isSignedIn() && (
+      allow list: if isDatabaseActive() && isSignedIn() && (
         isSuperUser() ||
         isTeamLeaderFor(resource.data.cerebusTeamLeader)
       );
 
-      allow create: if isSignedIn()
+      allow create: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(agentId)
         && isValidSignupDetails(incoming())
         && incoming().agentId == agentId
@@ -882,14 +934,15 @@ service cloud.firestore {
         && isAuthorizedAuditAgentCreate(agentDoc(agentId), incoming());
 
       allow update: if false;
-      allow delete: if isSuperUser() && isValidId(agentId);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidId(agentId);
     }
 
     match /change_requests/{requestId} {
-      allow get: if isSignedIn() && isValidId(requestId) && isAdmin();
-      allow list: if isSignedIn() && isAdmin();
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(requestId) && isAdmin();
+      allow list: if isDatabaseActive() && isSignedIn() && isAdmin();
 
-      allow create: if isSignedIn()
+      allow create: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(requestId)
         && isValidChangeRequest(incoming())
         && isAdmin()
@@ -903,7 +956,8 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isSignedIn()
+      allow update: if isDatabaseActive()
+        && isSignedIn()
         && isValidId(requestId)
         && isValidChangeRequest(incoming())
         && isSuperUser()
@@ -917,7 +971,60 @@ service cloud.firestore {
           'status', 'resolvedByUid', 'resolvedByName', 'resolvedAt', 'resolutionNotes', 'updatedAt'
         ]);
 
-      allow delete: if isSuperUser() && isValidId(requestId);
+      allow delete: if isDatabaseActive() && isSuperUser() && isValidId(requestId);
+    }
+
+    match /mtn_applications/{applicationId} {
+      allow get: if isDatabaseActive() && isSignedIn() && isValidId(applicationId) && (
+        isAdmin() ||
+        isTeamLeaderFor(existing().cerebusTeamLeader) ||
+        existing().ownerUid == request.auth.uid
+      );
+
+      allow list: if isDatabaseActive() && isSignedIn() && (
+        isAdmin() ||
+        isTeamLeaderFor(resource.data.cerebusTeamLeader) ||
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      allow create: if isDatabaseActive()
+        && isSignedIn()
+        && isValidId(applicationId)
+        && isValidMtnApplication(incoming())
+        && incoming().id == applicationId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isDatabaseActive()
+        && isSignedIn()
+        && isValidId(applicationId)
+        && isValidMtnApplication(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperUser() ||
+          (
+            existing().status == 'draft'
+            && (
+              existing().ownerUid == request.auth.uid ||
+              isTeamLeaderFor(existing().cerebusTeamLeader)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'currentStep', 'gatewayMode', 'applicationRef',
+              'cerebusAgentId', 'cerebusAgentCode', 'cerebusTeamLeader',
+              'agentDetails', 'simDetails', 'customerDetails',
+              'businessDetails', 'documents', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isDatabaseActive() && isSignedIn() && isValidId(applicationId) && (
+        isSuperUser() ||
+        (existing().ownerUid == request.auth.uid && existing().status == 'draft')
+      );
     }
   }
 }

@@ -1379,6 +1379,130 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MtnOnboardingApplication": {
+      "title": "MtnOnboardingApplication",
+      "description": "Agent-assisted MTN Business Prepaid onboarding draft or submitted application stored in the active Cerebus database.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique MTN onboarding transaction ID.",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the signed-in agent or staff creator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Email address associated with the application.",
+          "maxLength": 200
+        },
+        "cerebusAgentId": {
+          "type": "string",
+          "description": "Linked Cerebus agent dossier ID if applicable.",
+          "maxLength": 128
+        },
+        "cerebusAgentCode": {
+          "type": "string",
+          "description": "Assigned Cerebus agent code snapshot.",
+          "maxLength": 40
+        },
+        "cerebusTeamLeader": {
+          "type": "string",
+          "description": "Assigned Cerebus team leader for scoped team visibility.",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "description": "Current onboarding workflow state.",
+          "enum": ["draft", "submitted"],
+          "maxLength": 20
+        },
+        "currentStep": {
+          "type": "string",
+          "description": "Active wizard screen identifier.",
+          "enum": [
+            "s-agent",
+            "s-sim",
+            "s-otp",
+            "s-role",
+            "s-personal",
+            "s-verify-method",
+            "s-take-photo",
+            "s-upload-id",
+            "s-review-photo",
+            "s-business",
+            "s-success"
+          ],
+          "maxLength": 32
+        },
+        "gatewayMode": {
+          "type": "string",
+          "description": "Gateway execution mode used by the onboarding session.",
+          "enum": ["live", "demo", "offline"],
+          "maxLength": 20
+        },
+        "applicationRef": {
+          "type": "string",
+          "description": "MTN Business reference identifier returned after submission.",
+          "maxLength": 120
+        },
+        "agentDetails": {
+          "type": "object",
+          "description": "Agent classification, session ID, agent number, and dealer code 1251511."
+        },
+        "simDetails": {
+          "type": "object",
+          "description": "SIM registration type, OTP channel, verification state, and business role."
+        },
+        "customerDetails": {
+          "type": "object",
+          "description": "Applicant personal identity and verification method metadata."
+        },
+        "businessDetails": {
+          "type": "object",
+          "description": "Business name and MTN Business reference number."
+        },
+        "documents": {
+          "type": "object",
+          "description": "Document IDs and filenames for uploaded ID and employment proof (no base64 blobs)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when draft or application was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when draft or application was last modified."
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "ownerEmail",
+        "cerebusAgentId",
+        "cerebusAgentCode",
+        "cerebusTeamLeader",
+        "status",
+        "currentStep",
+        "gatewayMode",
+        "applicationRef",
+        "agentDetails",
+        "simDetails",
+        "customerDetails",
+        "businessDetails",
+        "documents",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1425,6 +1549,10 @@
     "/change_requests/{requestId}": {
       "schema": { "$ref": "#/entities/ChangeRequest" },
       "description": "Admin-submitted change requests reviewed and actioned exclusively by Super Users."
+    },
+    "/mtn_applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/MtnOnboardingApplication" },
+      "description": "MTN EBU Prepaid onboarding drafts and submitted applications linked to signed-in Cerebus agents and staff."
     }
   }
 }

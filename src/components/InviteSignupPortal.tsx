@@ -27,6 +27,7 @@ import {
 import { getCurrentCycleMonth } from '../utils/cycleUtils';
 import { getUserRoleTheme } from '../utils/roleTheme';
 import { AgentFormModal } from './AgentFormModal';
+import { CerebusAnimatedLogo } from './CerebusAnimatedLogo';
 import { CerebusLoader } from './CerebusLoader';
 
 interface SubmittedReceipt {
@@ -208,12 +209,7 @@ export function InviteSignupPortal() {
       <header className="w-full border-b border-slate-200 bg-white sticky top-0 z-20">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <img
-              src="/assets/aistudio/image_3b1feb10.png"
-              alt="Cerebus Cyber Forensics"
-              referrerPolicy="no-referrer"
-              className="h-9 w-auto object-contain shrink-0 cerebus-brand-logo"
-            />
+            <CerebusAnimatedLogo variant="horizontal" size="md" className="shrink-0" />
             <span className="hidden sm:inline-block h-5 w-px bg-slate-200" />
             <span className="hidden sm:inline text-xs font-medium text-slate-600 truncate">
               {isStaffInvite

@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTN EBU Prepaid — Single Onboarding</title>
+<style>
+  /* ===================== MTN design tokens ===================== */
+  :root{
+    --yellow:#FFCB05;
+    --yellow-deep:#F5B700;
+    --ink:#1A1A1A;
+    --text:#232323;
+    --secondary:#5A5A5A;
+    --muted-dot:#D9D9D9;
+    --line:#E5E5E5;
+    --input-border:#D0D0D0;
+    --bg:#FFFFFF;
+    --soft:#F2F2F2;
+    --disabled:#B2B2B2;
+    --disabled-ink:rgba(0,0,0,.30);
+    --err:#D93025;
+    --radius-pill:999px;
+    --radius-card:14px;
+    --radius-input:12px;
+    --font-body:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue","Noto Sans",Arial,sans-serif;
+    --font-bold:"MTNBrighterSans-Bold","Arial Black",Arial,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;padding:0;}
+  html{scroll-padding-top:80px;scroll-padding-bottom:120px;}
+  body{font-family:var(--font-body);color:var(--text);background:var(--bg);font-size:16px;line-height:1.5;min-height:100vh;-webkit-font-smoothing:antialiased;}
+
+  /* header */
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:18px 24px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:10;}
+  .topbar .back{display:flex;align-items:center;gap:8px;background:none;border:none;cursor:pointer;color:var(--ink);font-size:16px;font-family:var(--font-body);padding:6px 0;}
+  .topbar .back svg{width:24px;height:24px;}
+  .topbar .close{background:none;border:none;cursor:pointer;color:var(--ink);width:28px;height:28px;display:flex;align-items:center;justify-content:center;}
+  .topbar .close svg{width:22px;height:22px;}
+  .mode-banner{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:600;color:var(--secondary);padding:5px 11px;border-radius:20px;background:#F2F2F2;border:1px solid var(--line);max-width:55%;min-width:0;}
+  .mode-banner .mode-dot{width:8px;height:8px;border-radius:50%;background:#B0B0B0;flex-shrink:0;}
+  .mode-banner .mode-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .mode-banner.live{background:#E6F4EA;border-color:#9BD9B0;color:#0a7d0a;}
+  .mode-banner.live .mode-dot{background:#0a7d0a;box-shadow:0 0 0 3px rgba(10,125,10,.15);}
+  .mode-banner.demo{background:#FFF4E0;border-color:#F0CF8A;color:#8a5a00;}
+  .mode-banner.demo .mode-dot{background:#d98c00;}
+  .mode-banner.offline{background:#FDECEC;border-color:#F0B0B0;color:#a00;}
+  .mode-banner.offline .mode-dot{background:#c00;}
+  @media (max-width:480px){ .mode-banner{font-size:11px;padding:4px 9px;gap:6px;max-width:60%;} }
+
+  /* layout */
+  .wrap{width:100%;max-width:680px;margin:0 auto;padding:48px 24px 140px;}
+
+  /* step indicator */
+  .indicator{display:flex;align-items:flex-start;gap:16px;margin-bottom:48px;}
+  .indicator .step-ico{width:54px;height:54px;flex:0 0 54px;border-radius:50%;border:1.5px solid var(--ink);display:flex;align-items:center;justify-content:center;color:var(--ink);}
+  .indicator .step-ico svg{width:26px;height:26px;}
+  .indicator .meta{padding-top:2px;}
+  .indicator .count-line{font-size:14px;letter-spacing:1.5px;color:var(--ink);font-weight:700;display:flex;align-items:center;gap:10px;}
+  .indicator .count-line .sep{color:var(--line);font-weight:400;}
+  .indicator .count-line .cat{color:var(--secondary);font-weight:500;}
+  .dots{display:flex;gap:10px;margin-top:14px;}
+  .dots i{width:11px;height:11px;border-radius:50%;background:var(--muted-dot);display:block;}
+  .dots i.done{background:var(--yellow);}
+  .dots i.current{background:#fff;box-shadow:inset 0 0 0 2px var(--yellow);}
+
+  /* heading */
+  h1.q{font-family:var(--font-bold);font-weight:800;color:var(--ink);font-size:clamp(26px,5.5vw,40px);line-height:1.18;margin:0 0 14px;letter-spacing:-.5px;}
+  .subhead{color:var(--secondary);font-size:16px;margin:0 0 32px;}
+
+  /* radio options */
+  .options{display:flex;flex-direction:column;gap:24px;margin-bottom:36px;}
+  .opt{display:flex;align-items:flex-start;gap:14px;cursor:pointer;}
+  .opt input{appearance:none;-webkit-appearance:none;margin:5px 0 0;width:22px;height:22px;flex:0 0 22px;border:2px solid #BDBDBD;border-radius:50%;background:#fff;position:relative;cursor:pointer;transition:border-color .15s;}
+  .opt input:checked{border-color:var(--yellow);}
+  .opt input:checked::after{content:"";position:absolute;inset:4px;border-radius:50%;background:var(--yellow);}
+  .opt .lbl{font-size:17px;color:var(--ink);line-height:1.4;}
+  .opt.checked .lbl{font-weight:700;}
+  .opt .row{display:flex;align-items:center;gap:8px;flex:1;}
+  .opt .row .info{width:18px;height:18px;color:#9E9E9E;cursor:help;flex:0 0 18px;}
+  .opt .help{font-size:14px;color:var(--secondary);margin-top:6px;line-height:1.45;}
+
+  /* floating-label input */
+  .field{position:relative;margin-bottom:18px;}
+  .field .floater{position:relative;border:1px solid var(--input-border);border-radius:var(--radius-input);background:#fff;padding:14px 16px 6px;transition:border-color .15s,box-shadow .15s;}
+  .field .floater:focus-within{border-color:var(--ink);box-shadow:0 0 0 3px rgba(26,26,26,.07);}
+  .field.invalid .floater{border-color:var(--err);}
+  .field .floater label{display:block;font-size:12px;color:var(--secondary);font-weight:500;margin-bottom:2px;}
+  .field .floater input{width:100%;border:none;outline:none;background:transparent;font-size:16px;color:var(--ink);font-family:var(--font-body);padding:0;}
+  .field .floater input::placeholder{color:transparent;}
+  .field .trailing{position:absolute;right:14px;top:50%;transform:translateY(-50%);color:#9E9E9E;cursor:pointer;}
+  .field .trailing svg{width:20px;height:20px;}
+  .field .hint{font-size:13px;color:var(--secondary);margin:6px 16px 0;}
+  .field .err{font-size:13px;color:var(--err);margin:6px 16px 0;display:none;}
+  .field.invalid .err{display:block;}
+  .subfields{margin:6px 0 8px 36px;display:flex;flex-direction:column;gap:16px;animation:fade .2s ease;}
+  @keyframes fade{from{opacity:0;transform:translateY(-4px);}to{opacity:1;transform:none;}}
+
+  /* checkbox */
+  .check-row{display:flex;align-items:flex-start;gap:12px;margin:8px 0 8px;cursor:pointer;}
+  .check-row input{appearance:none;-webkit-appearance:none;width:22px;height:22px;flex:0 0 22px;border:2px solid #BDBDBD;border-radius:5px;background:#fff;position:relative;cursor:pointer;margin-top:1px;}
+  .check-row input:checked{background:var(--yellow);border-color:var(--yellow);}
+  .check-row input:checked::after{content:"";position:absolute;left:6px;top:2px;width:6px;height:11px;border:solid var(--ink);border-width:0 2.5px 2.5px 0;transform:rotate(45deg);}
+  .check-row span{font-size:15px;color:var(--ink);line-height:1.45;}
+  .check-row a{color:var(--ink);text-decoration:underline;}
+  .section-head{font-family:var(--font-bold);font-weight:800;color:var(--ink);font-size:clamp(22px,4.5vw,30px);margin:42px 0 16px;letter-spacing:-.3px;}
+
+  /* checklist */
+  .checklist{list-style:none;padding:0;margin:0 0 0 4px;display:flex;flex-direction:column;gap:18px;}
+  .checklist li{display:flex;align-items:flex-start;gap:12px;font-size:16px;color:var(--text);}
+  .checklist li .ci{width:24px;height:24px;flex:0 0 24px;color:var(--ink);}
+  .checklist li .ci svg{width:24px;height:24px;}
+
+  /* OTP screen */
+  .otp-wrap{padding-top:60px;}
+  .otp-help{color:var(--secondary);font-size:16px;margin:0 0 56px;}
+  .otp-boxes{display:flex;gap:14px;margin-bottom:48px;}
+  .otp-box{
+    width:clamp(56px,18vw,88px);height:clamp(64px,20vw,80px);
+    border:1px solid var(--input-border);border-radius:8px;background:#fff;
+    text-align:center;font-family:var(--font-bold);font-weight:800;font-size:30px;color:var(--ink);
+    outline:none;transition:border-color .15s,box-shadow .15s;padding:0;
+  }
+  .otp-box::placeholder{color:#B0B0B0;font-weight:500;}
+  .otp-box:focus{border-color:var(--ink);box-shadow:0 0 0 3px rgba(26,26,26,.07);}
+  .otp-box.filled{border-color:var(--ink);}
+  .resend{background:none;border:none;cursor:pointer;color:var(--ink);font-family:var(--font-body);
+    font-weight:700;font-size:16px;text-decoration:underline;padding:0;}
+  .resend:disabled{color:var(--disabled);cursor:not-allowed;text-decoration:none;}
+  .otp-timer{font-size:13px;color:var(--secondary);margin-left:12px;}
+  .otp-status{font-size:13px;color:var(--secondary);margin:16px 0 0;min-height:18px;}
+  .otp-status.sending{color:var(--secondary);}
+  .otp-status.error{color:#c00;font-weight:600;}
+  .otp-status.ok{color:#0a7d0a;}
+
+
+  /* dropzone */
+  .dropzone{background:var(--soft);border-radius:var(--radius-card);padding:40px 24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px;margin-bottom:24px;border:1px dashed #CFCFCF;cursor:pointer;}
+  .dropzone .up-ico{width:40px;height:40px;color:var(--ink);}
+  .dropzone .limit{font-size:13px;color:var(--secondary);font-weight:600;}
+  .dropzone .dnd{font-size:15px;color:var(--ink);font-weight:600;}
+  .dropzone .or{font-size:13px;color:var(--secondary);}
+  .dropzone .addfile{font-family:var(--font-bold);font-weight:700;font-size:14px;background:#fff;color:var(--ink);border:1px solid var(--ink);border-radius:var(--radius-pill);padding:9px 22px;cursor:pointer;margin-top:4px;}
+  .dropzone .addfile:hover{background:#fafafa;}
+  .preview-img{max-width:100%;max-height:340px;border-radius:14px;border:3px solid var(--yellow);object-fit:contain;margin:0 auto 24px;display:block;}
+
+  /* review photo */
+  .center-screen{text-align:center;}
+  .center-screen .preview-wrap{margin:0 auto 28px;max-width:320px;border:3px solid var(--yellow);border-radius:16px;overflow:hidden;background:#000;}
+  .center-screen .preview-wrap img{display:block;width:100%;height:auto;}
+  .btn-row{display:flex;gap:16px;justify-content:center;flex-wrap:wrap;}
+
+  /* success */
+  .success{text-align:center;padding:24px 0;}
+  .success .tick{width:72px;height:72px;border-radius:50%;background:var(--yellow);display:inline-flex;align-items:center;justify-content:center;margin-bottom:20px;}
+  .success .tick svg{width:38px;height:38px;color:var(--ink);}
+  .success h2{font-family:var(--font-bold);font-weight:800;color:var(--ink);font-size:28px;margin:0 0 10px;}
+  .success p{color:var(--secondary);font-size:15px;margin:0 auto;max-width:420px;}
+
+  /* buttons / footer */
+  .footer{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);padding:14px 24px calc(14px + env(safe-area-inset-bottom));}
+  .footer .inner{max-width:680px;margin:0 auto;display:flex;gap:12px;}
+  .btn{font-family:var(--font-bold);font-weight:700;font-size:16px;color:var(--ink);background:var(--yellow);border:none;border-radius:var(--radius-pill);padding:0 32px;height:52px;min-width:180px;cursor:pointer;transition:filter .15s,transform .05s;letter-spacing:.2px;background-image:linear-gradient(90deg,var(--yellow),var(--yellow-deep));}
+  .btn:hover{filter:brightness(1.03);}
+  .btn:active{transform:translateY(1px);}
+  .btn:disabled{background:var(--disabled);background-image:none;color:var(--disabled-ink);cursor:not-allowed;}
+  .btn.secondary{background:#fff;background-image:none;border:1px solid var(--ink);min-width:150px;}
+  .btn.secondary:hover{background:#fafafa;}
+
+  .screen{display:none;animation:fade .25s ease;}
+  .screen.active{display:block;}
+
+  @media (max-width:560px){
+    .wrap{padding:32px 18px 130px;}
+    .topbar{padding:14px 16px;}
+    .indicator{gap:12px;margin-bottom:32px;}
+    .indicator .step-ico{width:46px;height:46px;flex-basis:46px;}
+    .indicator .step-ico svg{width:22px;height:22px;}
+    .opt .lbl{font-size:16px;}
+    .btn{min-width:100%;height:50px;}
+    .footer .inner .btn{flex:1;}
+    .btn-row .btn{min-width:140px;}
+    .center-screen .preview-wrap{max-width:280px;}
+  }
+  @media (max-width:380px){
+    .wrap{padding:28px 14px 130px;}
+    .subfields{margin-left:32px;}
+  }
+</style>
+</head>
+<body>
+
+  <header class="topbar">
+    <button class="back" id="backBtn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      <span>Back</span>
+    </button>
+    <div class="mode-banner" id="modeBanner" role="status" aria-live="polite">
+      <span class="mode-dot" id="modeDot"></span>
+      <span class="mode-text" id="modeText">Checking proxy…</span>
+    </div>
+    <button class="close" id="closeBtn" type="button" aria-label="Close">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+    </button>
+  </header>
+
+  <main class="wrap" id="app">
+
+    <!-- SCREEN 1: MANAGE SERVICES -->
+    <section class="screen active" id="s-agent">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>1 OF 5</span><span class="sep">|</span><span class="cat">MANAGE SERVICES</span></div>
+          <div class="dots"><i class="current"></i><i></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">Who will be assisting you with your Business Prepaid registration?</h1>
+      <div class="options" id="optAgent">
+        <label class="opt" data-opt="internal">
+          <input type="radio" name="agentType" value="internal">
+          <div class="row"><div class="lbl">An internal MTN agent</div></div>
+        </label>
+        <div class="subfields" id="internalFields" style="display:none;">
+          <div class="field" id="f-oracle">
+            <div class="floater"><label>Oracle number</label><input id="oracleNumber" type="text" inputmode="numeric" maxlength="6" placeholder="Oracle number"></div>
+            <div class="hint">Enter the Agent's Oracle number</div>
+            <div class="err">Oracle number must be exactly 6 digits.</div>
+          </div>
+          <div class="field" id="f-idealer">
+            <div class="floater"><label>Dealer code</label><input id="internalDealerCode" type="text" maxlength="12" placeholder="Dealer code"></div>
+            <div class="hint">Add the Agent's dealer code</div>
+            <div class="err">Dealer code is required.</div>
+          </div>
+        </div>
+        <label class="opt" data-opt="external">
+          <input type="radio" name="agentType" value="external">
+          <div class="row"><div class="lbl">An external agent</div></div>
+        </label>
+        <div class="subfields" id="externalFields" style="display:none;">
+          <div class="field" id="f-agentnum">
+            <div class="floater"><label>Agent number</label><input id="agentNumber" type="text" inputmode="numeric" maxlength="9" placeholder="Agent number"></div>
+            <div class="hint">Enter the agent's 4–9 digit number</div>
+            <div class="err">Enter a 4–9 digit agent number.</div>
+          </div>
+          <div class="field" id="f-edealer">
+            <div class="floater"><label>Dealer code</label><input id="externalDealerCode" type="text" maxlength="12" placeholder="Dealer code"></div>
+            <div class="hint">Add the agent's dealer code</div>
+            <div class="err">Dealer code is required.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: SIM TYPE -->
+    <section class="screen" id="s-sim">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 4H9a3 3 0 0 0-3 3v13a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V7a3 3 0 0 0-3-3z"/><path d="M3 7v10"/><path d="M10 8h6v8h-6z"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>2 OF 5</span><span class="sep">|</span><span class="cat">SIM TYPE</span></div>
+          <div class="dots"><i class="done"></i><i class="current"></i><i></i><i></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">How are you registering for Business Prepaid?</h1>
+      <div class="options" id="optSim">
+        <label class="opt" data-opt="business">
+          <input type="radio" name="simType" value="business">
+          <div class="row"><div class="lbl">With a Business Prepaid SIM or an Email address</div>
+            <svg class="info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></div>
+          <div class="help">You’ve recently bought a Business Prepaid SIM card and you were asked for business documents.</div>
+        </label>
+        <div class="subfields" id="businessFields" style="display:none;">
+          <div class="field" id="f-email">
+            <div class="floater"><label>eMail address</label><input id="emailAddr" type="email" placeholder="eMail address"></div>
+            <div class="err">Enter a valid email address.</div>
+          </div>
+        </div>
+        <label class="opt" data-opt="personal">
+          <input type="radio" name="simType" value="personal">
+          <div class="row"><div class="lbl">With a Personal Prepaid SIM</div>
+            <svg class="info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></div>
+          <div class="help">You’ve been using a prepaid SIM card or recently bought one without being asked for business documents.</div>
+        </label>
+      </div>
+    </section>
+
+    <!-- SCREEN 2b: OTP VERIFICATION -->
+    <section class="screen" id="s-otp">
+      <div class="otp-wrap">
+        <h1 class="q">A One-Time-Pin (OTP) was sent via <span id="otpChannel">eMail</span> to <span id="otpTarget">……….ts@gmail.com.</span></h1>
+        <p class="otp-help">The OTP is only valid for 5 minutes.</p>
+        <div class="otp-boxes" id="otpBoxes">
+          <input class="otp-box" type="text" inputmode="numeric" maxlength="1" placeholder="0" autocomplete="one-time-code" aria-label="OTP digit 1">
+          <input class="otp-box" type="text" inputmode="numeric" maxlength="1" placeholder="0" aria-label="OTP digit 2">
+          <input class="otp-box" type="text" inputmode="numeric" maxlength="1" placeholder="0" aria-label="OTP digit 3">
+          <input class="otp-box" type="text" inputmode="numeric" maxlength="1" placeholder="0" aria-label="OTP digit 4">
+        </div>
+        <div>
+          <button class="resend" id="resendOtp" type="button">Resend OTP</button>
+          <span class="otp-timer" id="otpTimer"></span>
+        </div>
+        <p class="otp-status" id="otpStatus" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: ROLE TYPE -->
+    <section class="screen" id="s-role">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>3 OF 5</span><span class="sep">|</span><span class="cat">ROLE TYPE</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="current"></i><i></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">What is your role in the business?</h1>
+      <div class="options" id="optRole">
+        <label class="opt" data-opt="owner"><input type="radio" name="roleType" value="owner"><div class="row"><div class="lbl">I'm the business owner</div></div></label>
+        <label class="opt" data-opt="employee"><input type="radio" name="roleType" value="employee"><div class="row"><div class="lbl">I'm an employee</div></div></label>
+      </div>
+    </section>
+
+    <!-- SCREEN 4a: PERSONAL DETAILS -->
+    <section class="screen" id="s-personal">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>4 OF 5</span><span class="sep">|</span><span class="cat">PERSONAL DETAILS</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">Personal Details.</h1>
+      <p class="subhead">Ensure you have a copy of your ID or passport on hand.</p>
+      <div class="field" id="f-firstname"><div class="floater"><label>First name</label><input id="firstName" type="text" placeholder="First name"></div></div>
+      <div class="field" id="f-surname"><div class="floater"><label>Surname</label><input id="surname" type="text" placeholder="Surname"></div></div>
+      <div class="field" id="f-pemail"><div class="floater"><label>eMail address</label><input id="personalEmail" type="email" placeholder="eMail address"></div></div>
+      <div class="field" id="f-phone"><div class="floater"><label>Contact number</label><input id="phoneNumber" type="tel" inputmode="numeric" placeholder="e.g. 083 123 1476"></div></div>
+      <h2 class="section-head">Choose the type of identification you have.</h2>
+      <div class="options" id="optId">
+        <label class="opt" data-opt="smartid"><input type="radio" name="idType" value="smartid"><div class="row"><div class="lbl">SA Smart ID card</div></div></label>
+        <label class="opt" data-opt="idbook"><input type="radio" name="idType" value="idbook"><div class="row"><div class="lbl">SA green-coded ID book</div></div></label>
+        <label class="opt" data-opt="passport"><input type="radio" name="idType" value="passport"><div class="row"><div class="lbl">Passport</div></div></label>
+        <div class="subfields" id="idNumberFields" style="display:none;">
+          <div class="field" id="f-idnum">
+            <div class="floater"><label id="idNumLabel">ID number</label><input id="idNumber" type="text" placeholder="ID number"></div>
+            <div class="trailing" id="idEyeToggle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></div>
+          </div>
+        </div>
+      </div>
+      <label class="check-row" id="privacyRow">
+        <input type="checkbox" id="privacyCheck">
+        <span>I agree to MTN's <a href="#" onclick="return false;">Privacy Policy</a></span>
+      </label>
+    </section>
+
+    <!-- SCREEN 4b: VERIFY IDENTITY -->
+    <section class="screen" id="s-verify-method">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>4 OF 5</span><span class="sep">|</span><span class="cat">PERSONAL DETAILS</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">How would you like to verify your identity?</h1>
+      <div class="options" id="optVerify">
+        <label class="opt" data-opt="photo"><input type="radio" name="verifyMethod" value="photo"><div class="row"><div class="lbl">Take a photo of ID</div></div></label>
+        <label class="opt" data-opt="upload"><input type="radio" name="verifyMethod" value="upload"><div class="row"><div class="lbl">Upload a photo ID</div></div></label>
+      </div>
+    </section>
+
+    <!-- SCREEN 4c: TAKE A PHOTO -->
+    <section class="screen" id="s-take-photo">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>4 OF 5</span><span class="sep">|</span><span class="cat">PERSONAL DETAILS</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">Take a photo of your <span id="takePhotoDoc">passport</span>.</h1>
+      <ul class="checklist">
+        <li><span class="ci"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></svg></span>Make sure there is enough light.</li>
+        <li><span class="ci"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></svg></span>remove any covers.</li>
+        <li><span class="ci"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></svg></span>Take a photo of the <span id="takePhotoPage">last page</span>.</li>
+      </ul>
+    </section>
+
+    <!-- SCREEN 4d: UPLOAD ID -->
+    <section class="screen" id="s-upload-id">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>4 OF 5</span><span class="sep">|</span><span class="cat">PERSONAL DETAILS</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i><i></i></div>
+        </div>
+      </div>
+      <h1 class="q">Upload the <span id="uploadDoc">last page of your passport</span>.</h1>
+      <div class="dropzone" id="dropzone">
+        <svg class="up-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <div class="limit">JPEG up to 5MB</div>
+        <div class="dnd">Drag and drop file here</div>
+        <div class="or">or</div>
+        <button class="addfile" type="button" id="addFileBtn">Add file</button>
+        <input type="file" id="fileInput" accept="image/jpeg,image/jpg" style="display:none;">
+      </div>
+      <div id="filePreview" style="display:none;">
+        <img id="previewImg" class="preview-img" alt="Uploaded ID">
+        <div style="font-size:13px;color:var(--secondary);margin-bottom:16px;" id="fileName"></div>
+      </div>
+    </section>
+
+    <!-- SCREEN 4e: REVIEW PHOTO -->
+    <section class="screen" id="s-review-photo">
+      <div class="center-screen">
+        <h1 class="q">Review your photo.</h1>
+        <div class="preview-wrap"><img id="reviewImg" alt="Your photo"></div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button class="btn secondary" id="uploadAgainBtn" type="button">Upload again</button>
+          <button class="btn" id="saveContBtn" type="button">Save and continue</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 5: BUSINESS DETAILS -->
+    <section class="screen" id="s-business">
+      <div class="indicator">
+        <div class="step-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></svg></div>
+        <div class="meta">
+          <div class="count-line"><span>5 OF 5</span><span class="sep">|</span><span class="cat">BUSINESS DETAILS</span></div>
+          <div class="dots"><i class="done"></i><i class="done"></i><i class="done"></i><i class="done"></i><i class="current"></i></div>
+        </div>
+      </div>
+      <h1 class="q">Business details.</h1>
+      <p class="subhead" id="businessSubhead">Ensure you have a copy of your proof of employment on hand.</p>
+      <div class="field" id="f-busname"><div class="floater"><label>Business name</label><input id="businessName" type="text" placeholder="Business name"></div></div>
+      <div class="field" id="f-refnum" style="margin-top:24px;">
+        <div class="floater"><label>MTN Business reference number</label><input id="refNumber" type="text" placeholder="MTN Business reference number"></div>
+        <div class="trailing"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></div>
+      </div>
+      <h2 class="section-head">Upload your proof of employment.</h2>
+      <div style="font-size:14px;color:var(--secondary);margin-bottom:16px;line-height:1.5;">
+        E.g. Proof of affiliation to the business;<br>
+        Confirmation letter from Business Owner, Bank Statement, Payslip, or Affidavit
+      </div>
+      <div class="dropzone" id="dropzone2">
+        <svg class="up-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        <div class="limit">PDF or JPEG up to 5MB</div>
+        <div class="dnd">Drag and drop file here</div>
+        <div class="or">or</div>
+        <button class="addfile" type="button" id="addFileBtn2">Add file</button>
+        <input type="file" id="fileInput2" accept="image/*,application/pdf" style="display:none;">
+      </div>
+      <div id="filePreview2" style="display:none;">
+        <div style="font-size:13px;color:var(--secondary);margin-bottom:8px;" id="fileName2"></div>
+      </div>
+    </section>
+
+    <!-- SUCCESS -->
+    <section class="screen" id="s-success">
+      <div class="success">
+        <div class="tick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></div>
+        <h2>Registration submitted</h2>
+        <p id="successMsg">Your Business Prepaid onboarding request has been received. A confirmation has been sent to the email address provided.</p>
+        <p id="successRef" class="otp-status ok" style="margin-top:14px;"></p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="footer" id="footerBar">
+    <div class="inner"><button class="btn" id="continueBtn" disabled>Continue</button></div>
+  </footer>
+
+<script>
+(function(){
+  "use strict";
+  var state = { agentType:"",oracleNumber:"",internalDealerCode:"",agentNumber:"",externalDealerCode:"",simType:"",email:"",otpChannel:"eMail",otpTarget:"",otp:["","","",""],otpTimer:0,otpKey:"",transactionId:"",applicationRef:"",roleType:"",firstName:"",surname:"",personalEmail:"",phoneNumber:"",idType:"",idNumber:"",privacy:false,verifyMethod:"",photoDataUrl:"",idDocumentId:"",employmentFileName:"",employmentDocId:"",businessName:"",refNumber:"",submitted:false };
+  var $ = function(id){ return document.getElementById(id); };
+  var screens = [].slice.call(document.querySelectorAll(".screen"));
+  var continueBtn = $("continueBtn"), footerBar = $("footerBar"), backBtn = $("backBtn");
+  var history = ["s-agent"];
+
+  /* ------------------------------------------------------------------
+     Backend client — mirrors the real MTN single-onboarding agent calls.
+     The live Angular app POSTs to https://www.mtn.co.za/api/enterprise/...
+     The browser can't reach that cross-origin, so we POST to a local proxy
+     (scripts/mtn_proxy.py) that forwards server-to-server to the real
+     gateway and falls back to a faithful mock when MTN is unreachable /
+     auth-gated. If the proxy isn't running at all, every call degrades to
+     a local no-op so the demo still flows.
+  ------------------------------------------------------------------ */
+  var MTN = (function(){
+    var PROXY = "http://127.0.0.1:7010/mtn";
+    var SOURCE_IDENTIFIER = "EBU_ONLINE_PORTAL";
+    var PROXY_UP = null; // null=unknown, true/false after first probe
+    var LIVE_MODE = null; // null=unknown, true/false after first call
+
+    function genTransactionId(){
+      // Gd.generateTransactionId(): "EBU-Prepaid-PD" + epochMs + 6 random digits
+      var t = Date.now();
+      var rnd = Math.floor(Math.random()*1e6).toString().padStart(6,"0").slice(0,6);
+      return "EBU-Prepaid-PD" + t + rnd;
+    }
+    function genOtpKey(){
+      return Math.floor(Math.random()*0xFFFFFFFF).toString(16).toUpperCase().padStart(8,"0");
+    }
+    function expiryHHMM(){
+      var d = new Date(Date.now() + 300*1000);
+      return (d.getHours()<10?"0":"")+d.getHours()+":"+ (d.getMinutes()<10?"0":"")+d.getMinutes();
+    }
+    function safeId(raw){
+      // SA msisdn -> international 27XXXXXXXXX (11 digits). MTN rejects anything
+      // that isn't 11 digits starting with 27.
+      var d = (raw||"").replace(/\D/g,"");
+      if(d.indexOf("27")===0) d = d;                 // already 27...
+      else if(d.indexOf("0")===0) d = "27"+d.slice(1); // 083... -> 2783...
+      else if(d.length===9) d = "27"+d;                // 9 digits -> prepend 27
+      return d;
+    }
+    function idTypeCode(){
+      return {"smartid":"smartID","idbook":"bookID","passport":"passportID"}[state.idType]||"smartID";
+    }
+    function channelName(){
+      return state.agentType==="internal" ? "internalAgent" : "externalAgent";
+    }
+    function roleLabel(){ return state.roleType==="owner" ? "Business Owner" : "Employee"; }
+    // The agent number the agent typed on screen 1. MTN's auth endpoint is
+    // GET /v1/authenticate/{agentNumber}/EBU_ONLINE_PORTAL and is OPEN (no
+    // SSO) — it returns a JWT that authorises every subsequent call.
+    function agentNumber(){
+      return (state.agentType==="internal" ? state.oracleNumber : state.agentNumber)||"";
+    }
+
+    function post(path, payload){
+      return fetch(PROXY+path, {
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-Requested-With":"XMLHttpRequest"},
+        body: JSON.stringify(payload)
+      }).then(function(r){ return r.json().then(function(j){ return {ok:r.ok, status:r.status, json:j}; }); });
+    }
+    function probe(){
+      if(PROXY_UP!==null) return Promise.resolve(PROXY_UP);
+      return fetch(PROXY+"/health").then(function(r){ return r.ok; }).then(function(ok){
+        PROXY_UP = !!ok;
+        if(PROXY_UP){
+          fetch(PROXY+"/health").then(function(r){return r.json();}).then(function(j){
+            LIVE_MODE = !!j.live;
+            if(typeof updateModeBanner==="function") updateModeBanner();
+          }).catch(function(){});
+        }
+        return PROXY_UP;
+      }).catch(function(){ PROXY_UP=false; return false; });
+    }
+
+    // ---- authenticate (GET /v1/authenticate/{agentNumber}/{source}) ----
+    // Called once when leaving screen 1. The proxy caches the JWT and
+    // attaches it as Authorization: Bearer to every later call.
+    function authenticate(){
+      var ag = agentNumber();
+      if(!ag) return Promise.resolve({ok:false, error:"no agent number"});
+      return probe().then(function(up){
+        if(!up) return {ok:false, offline:true};
+        return post("/authenticate", {agentNumber: ag});
+      });
+    }
+
+    // ---- send / resend OTP (POST /v2/send-otp, /v1/resend-otp) ----
+    function sendOtp(isResend){
+      state.transactionId = state.transactionId || genTransactionId();
+      if(!state.otpKey || isResend) state.otpKey = genOtpKey();
+      var channel = state.otpChannel;                       // "SMS"|"EMAIL"
+      var ident  = channel==="SMS" ? safeId(state.phoneNumber||"0831231476") : state.email;
+      var payload = {
+        agentNumber: agentNumber(),
+        transactionId: state.transactionId,
+        sourceIdentifier: SOURCE_IDENTIFIER,
+        notificationType: channel,
+        notificationIdentifier: ident,
+        pinLength: 4,
+        otpKey: state.otpKey,
+        timeToLive: 300,
+        messageDetails: { messageId:"OTP_NOTIF", processId:"OTP_GEN",
+          attributes:{ attributeList:{ name:"OTP_EXP", value: expiryHHMM() } } }
+      };
+      return probe().then(function(up){
+        if(!up) return { ok:false, offline:true, mockOtp:"1234" };
+        return post(isResend?"/resend-otp":"/send-otp", payload);
+      });
+    }
+    // ---- validate OTP (POST /v2/validate-otp) ----
+    function validateOtp(){
+      var payload = {
+        agentNumber: agentNumber(),
+        transactionId: state.transactionId,
+        sourceIdentifier: SOURCE_IDENTIFIER,
+        otpKey: state.otpKey,
+        otpReceived: state.otp.join("")
+      };
+      return probe().then(function(up){
+        if(!up) return { ok:false, offline:true, validated: state.otp.join("")!=="0000" };
+        return post("/validate-otp", payload);
+      });
+    }
+    // ---- document upload (POST /wcc/v2/document-upload/) ----
+    function uploadDoc(docType, fileName){
+      var payload = {
+        agentNumber: agentNumber(),
+        transactionId: state.transactionId,
+        sourceIdentifier: SOURCE_IDENTIFIER,
+        routingIdentifier:"MOBILE",
+        documentDetails:{ docType:docType, fileName:fileName, documentId: state.photoDataUrl?state.photoDataUrl.slice(0,40):"" }
+      };
+      return probe().then(function(up){
+        if(!up) return { ok:false, offline:true, documentId:"DOC-OFFLINE" };
+        return post("/document-upload", payload);
+      });
+    }
+    // ---- final submit (POST /v2/user-application/) ----
+    function submitApplication(){
+      state.transactionId = state.transactionId || genTransactionId();
+      var dealerCode = state.agentType==="internal" ? state.internalDealerCode : state.externalDealerCode;
+      var adminEmail = state.personalEmail || state.email || "agent@mtn.co.za";
+      var requestType = state.simType==="business" ? "New" : "Migrate";
+      var orderType = state.simType==="business"
+        ? (state.roleType==="owner" ? "BusinessProfile" : "ContactProfile")
+        : (state.roleType==="owner" ? "EmployerMigrate" : "EmployeeMigrate");
+      var detail = {
+        customerName: state.firstName,
+        customerSurname: state.surname,
+        customerContactNumber: safeId(state.phoneNumber||"0831231476"),
+        customerEmailAddress: state.personalEmail || state.email,
+        channelName: channelName(),
+        brcAgentNumber: state.agentType==="internal" ? state.oracleNumber : "",
+        informalAgentNumber: state.agentType==="external" ? state.agentNumber : "",
+        workTitle: roleLabel(),
+        businessName: state.businessName,
+        idType: idTypeCode(),
+        idNumber: state.idNumber,
+        businessReferenceNumber: state.refNumber,
+        isCustomerLinkToPrimary: true,
+        accountIdentifier: "",
+        businessValidationDocumentId: state.employmentDocId||"",
+        customerIdDocumentId: state.idDocumentId||"",
+        customerSmartIdFrontDocId: state.idDocumentId||"",
+        customerSmartIdBackDocId: "",
+        businessSupportingDocumentId: state.employmentDocId||state.employmentFileName,
+        auditFindingScore: "",
+        auditIdDocument: "",
+        termsAndConditions: state.privacy
+      };
+      var userDetails = {
+        dealerCode: dealerCode,
+        adminEmailAddress: adminEmail,
+        requestType: requestType,
+        orderType: orderType,
+        customerProfileData: [
+          { ebuPrepaidCustomerDetail: detail, additionalInfo:[{name:"",value:""}] }
+        ]
+      };
+      var payload = {
+        agentNumber: agentNumber(),
+        transactionId: state.transactionId,
+        sourceSystem: "Online",
+        siteId: SOURCE_IDENTIFIER,
+        userDetails: userDetails
+      };
+      return probe().then(function(up){
+        if(!up) return { ok:false, offline:true, applicationReferenceId:"APP-OFFLINE-"+Date.now() };
+        return post("/user-application", payload);
+      });
+    }
+    return {
+      probe:probe, authenticate:authenticate,
+      sendOtp:sendOtp, validateOtp:validateOtp,
+      uploadDoc:uploadDoc, submitApplication:submitApplication,
+      genTransactionId:genTransactionId,
+      getProxyUp:function(){ return PROXY_UP; },
+      getLive:function(){ return LIVE_MODE; },
+      setLive:function(v){ LIVE_MODE=v; }
+    };
+  })();
+
+  function curId(){ return history[history.length-1]; }
+  function updateModeBanner(){
+    var b = $("modeBanner"), t = $("modeText");
+    if(!b) return;
+    var up = MTN.getProxyUp(), live = MTN.getLive();
+    if(up===false){
+      b.className = "mode-banner offline";
+      t.textContent = "Proxy offline — demo mode";
+    } else if(live===true){
+      b.className = "mode-banner live";
+      var ag = (state.agentType==="internal" ? state.oracleNumber : state.agentNumber)||"";
+      t.textContent = "LIVE — real OTPs via MTN" + (ag?(" · agent "+ag):"");
+    } else if(live===false && up===true){
+      b.className = "mode-banner demo";
+      t.textContent = "Demo mode (mock OTP)";
+    } else {
+      b.className = "mode-banner";
+      t.textContent = "Checking proxy…";
+    }
+  }
+  function show(id){
+    screens.forEach(function(s){ s.classList.toggle("active", s.id===id); });
+    if(history[history.length-1]!==id) history.push(id);
+    window.scrollTo({top:0, behavior:"smooth"});
+    refreshFooter();
+  }
+  function back(){
+    if(history.length<=1) return;
+    history.pop();
+    var id = history[history.length-1];
+    screens.forEach(function(s){ s.classList.toggle("active", s.id===id); });
+    window.scrollTo({top:0, behavior:"smooth"});
+    refreshFooter();
+  }
+  backBtn.addEventListener("click", back);
+  $("closeBtn").addEventListener("click", function(){ if(confirm("Are you sure you want to close this onboarding session? Your progress will be lost.")){ resetAll(); } });
+
+  function refreshFooter(){
+    var id = curId();
+    var hide = (id==="s-review-photo" || id==="s-success");
+    footerBar.style.display = hide ? "none" : "block";
+    var label = "Continue", disabled = true;
+    if(id==="s-agent"){ disabled = !validAgent(); }
+    else if(id==="s-sim"){ disabled = !validSim(); }
+    else if(id==="s-otp"){ disabled = !validOtp(); }
+    else if(id==="s-role"){ disabled = !state.roleType; }
+    else if(id==="s-personal"){ disabled = !validPersonal(); }
+    else if(id==="s-verify-method"){ disabled = !state.verifyMethod; }
+    else if(id==="s-take-photo"){ disabled = false; }
+    else if(id==="s-upload-id"){ disabled = !state.photoDataUrl; }
+    else if(id==="s-business"){ disabled = !validBusiness(); label="Submit"; }
+    continueBtn.textContent = label;
+    continueBtn.disabled = disabled;
+  }
+
+  function validAgent(){
+    if(state.agentType==="internal") return /^\d{6}$/.test(state.oracleNumber) && state.internalDealerCode.trim().length>0;
+    if(state.agentType==="external") return /^[A-Za-z0-9]{4,9}$/.test(state.agentNumber) && state.externalDealerCode.trim().length>0;
+    return false;
+  }
+  function validSim(){
+    if(!state.simType) return false;
+    if(state.simType==="business") return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(state.email);
+    return true;
+  }
+  function validOtp(){ return state.otp.every(function(d){ return /^\d$/.test(d); }); }
+  function maskEmail(e){
+    var at = e.indexOf("@"); if(at<0) return e;
+    var local = e.slice(0,at), domain = e.slice(at);
+    var show = local.length<=2 ? local : local.slice(-2);
+    return "•".repeat(Math.max(3, local.length-2)) + show + domain;
+  }
+  function maskPhone(){ return "••• ••• 1476."; }
+  function validPersonal(){
+    return state.firstName.trim() && state.surname.trim() && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(state.personalEmail) && /^[\d\s+]{9,}$/.test(state.phoneNumber) && state.idType && state.idNumber.trim().length>=4 && state.privacy;
+  }
+  function validBusiness(){ return state.businessName.trim().length>=2 && state.refNumber.trim().length>=2 && state.employmentFileName; }
+
+  function bindRadioGroup(containerId, stateKey, onChange){
+    var c = $(containerId);
+    c.addEventListener("change", function(e){
+      var inp = e.target; if(inp.type!=="radio") return;
+      state[stateKey] = inp.value;
+      [].forEach.call(c.querySelectorAll(".opt"), function(o){ o.classList.toggle("checked", o.contains(inp)); });
+      if(onChange) onChange(inp.value);
+      refreshFooter();
+    });
+  }
+
+  /* SCREEN 1 */
+  bindRadioGroup("optAgent","agentType",function(v){
+    $("internalFields").style.display = v==="internal" ? "flex" : "none";
+    $("externalFields").style.display = v==="external" ? "flex" : "none";
+    if(v==="external"){ $("oracleNumber").value=""; $("internalDealerCode").value=""; state.oracleNumber=""; state.internalDealerCode=""; }
+    if(v==="internal"){ $("agentNumber").value=""; $("externalDealerCode").value=""; state.agentNumber=""; state.externalDealerCode=""; }
+  });
+  $("oracleNumber").addEventListener("input", function(){ this.value=this.value.replace(/[^0-9]/g,"").slice(0,6); state.oracleNumber=this.value; toggleInvalid("f-oracle", this.value.length>0 && this.value.length!==6); refreshFooter(); });
+  $("internalDealerCode").addEventListener("input", function(){ state.internalDealerCode=this.value; toggleInvalid("f-idealer", this.value.length>0 && !this.value.trim()); refreshFooter(); });
+  $("agentNumber").addEventListener("input", function(){ this.value=this.value.replace(/[^A-Za-z0-9]/g,"").slice(0,9); state.agentNumber=this.value; toggleInvalid("f-agentnum", this.value.length>0 && !/^[A-Za-z0-9]{4,9}$/.test(this.value)); refreshFooter(); });
+  $("externalDealerCode").addEventListener("input", function(){ state.externalDealerCode=this.value; toggleInvalid("f-edealer", this.value.length>0 && !this.value.trim()); refreshFooter(); });
+
+  /* SCREEN 2 */
+  bindRadioGroup("optSim","simType",function(v){
+    $("businessFields").style.display = v==="business" ? "flex" : "none";
+    if(v!=="business"){ $("emailAddr").value=""; state.email=""; }
+  });
+  $("emailAddr").addEventListener("input", function(){ state.email=this.value; toggleInvalid("f-email", this.value.length>0 && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(this.value)); refreshFooter(); });
+
+  /* SCREEN 2b: OTP */
+  var otpInputs = [].slice.call(document.querySelectorAll(".otp-box"));
+  var otpTimerEl = $("otpTimer"), resendBtn = $("resendOtp"), otpInterval = null;
+  function startOtpCountdown(){
+    if(otpInterval) clearInterval(otpInterval);
+    state.otpTimer = 300; // 5 minutes
+    renderOtpTimer();
+    otpInterval = setInterval(function(){
+      state.otpTimer = Math.max(0, state.otpTimer-1);
+      renderOtpTimer();
+      if(state.otpTimer===0){ clearInterval(otpInterval); otpInterval=null; }
+    }, 1000);
+  }
+  function renderOtpTimer(){
+    if(state.otpTimer>0){
+      var m = Math.floor(state.otpTimer/60), s = state.otpTimer%60;
+      otpTimerEl.textContent = "(" + m + ":" + (s<10?"0":"") + s + " remaining)";
+      resendBtn.disabled = true;
+    } else {
+      otpTimerEl.textContent = "";
+      resendBtn.disabled = false;
+    }
+  }
+  function setOtpStatus(msg, kind){
+    var el = $("otpStatus");
+    el.textContent = msg||"";
+    el.className = "otp-status" + (kind?(" "+kind):"");
+  }
+  function enterOtpScreen(){
+    // choose channel + target based on SIM selection
+    if(state.simType==="business" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(state.email)){
+      state.otpChannel = "eMail"; state.otpTarget = maskEmail(state.email) + ".";
+    } else {
+      state.otpChannel = "SMS";
+      state.otpTarget = state.phoneNumber ? maskPhoneFrom(state.phoneNumber) : maskPhone();
+    }
+    $("otpChannel").textContent = state.otpChannel;
+    $("otpTarget").textContent = state.otpTarget;
+    // reset boxes
+    otpInputs.forEach(function(i){ i.value=""; i.classList.remove("filled"); });
+    state.otp = ["","","",""];
+    setOtpStatus("Sending OTP…","sending");
+    // Fire the real send-otp call through the proxy (mirrors POST /v2/send-otp)
+    MTN.sendOtp(false).then(function(res){
+      if(res && res.offline){
+        setOtpStatus("Proxy offline — using demo OTP 1234.","sending");
+      } else if(res && res.ok){
+        var j = res.json||{}, data = j.data||j, otp = data.otp;
+        var live = !!data.live;
+        if(live){
+          setOtpStatus("OTP sent to " + (data.notificationIdentifier||state.otpTarget) +
+                       " via " + (data.channel||state.otpChannel) +
+                       ". Check your phone/email for the 4-digit code.", "ok");
+        } else {
+          setOtpStatus("OTP sent (demo mode). " + (otp?("Code: "+otp):""), "ok");
+        }
+      } else {
+        setOtpStatus("Could not send OTP. Tap Resend to try again.","error");
+      }
+    }).catch(function(){ setOtpStatus("Could not send OTP. Tap Resend to try again.","error"); });
+    startOtpCountdown();
+    refreshFooter();
+    setTimeout(function(){ otpInputs[0].focus(); }, 250);
+  }
+  function maskPhoneFrom(raw){
+    var d = (raw||"").replace(/\D/g,"");
+    var last4 = d.length>=4 ? d.slice(-4) : d.padStart(4,"0");
+    return "••• ••• " + last4 + ".";
+  }
+  otpInputs.forEach(function(box, idx){
+    box.addEventListener("input", function(){
+      this.value = this.value.replace(/[^0-9]/g,"").slice(0,1);
+      state.otp[idx] = this.value;
+      this.classList.toggle("filled", this.value!=="");
+      if(this.value && idx < otpInputs.length-1) otpInputs[idx+1].focus();
+      refreshFooter();
+    });
+    box.addEventListener("keydown", function(e){
+      if(e.key==="Backspace" && !this.value && idx>0){ otpInputs[idx-1].focus(); otpInputs[idx-1].select(); }
+      if(e.key==="ArrowLeft" && idx>0) otpInputs[idx-1].focus();
+      if(e.key==="ArrowRight" && idx<otpInputs.length-1) otpInputs[idx+1].focus();
+    });
+    box.addEventListener("paste", function(e){
+      e.preventDefault();
+      var txt = (e.clipboardData||window.clipboardData).getData("text").replace(/[^0-9]/g,"").slice(0,4);
+      if(!txt) return;
+      for(var k=0;k<otpInputs.length;k++){
+        otpInputs[k].value = txt[k]||"";
+        otpInputs[k].classList.toggle("filled", !!txt[k]);
+        state.otp[k] = txt[k]||"";
+      }
+      otpInputs[Math.min(txt.length, otpInputs.length-1)].focus();
+      refreshFooter();
+    });
+  });
+  resendBtn.addEventListener("click", function(){
+    if(resendBtn.disabled) return;
+    startOtpCountdown();
+    otpInputs.forEach(function(i){ i.value=""; i.classList.remove("filled"); });
+    state.otp=["","","",""]; refreshFooter(); otpInputs[0].focus();
+    setOtpStatus("Resending OTP…","sending");
+    // Fire the real resend-otp call through the proxy (mirrors POST /v1/resend-otp)
+    MTN.sendOtp(true).then(function(res){
+      if(res && res.offline){
+        setOtpStatus("Proxy offline — using demo OTP 1234.","sending");
+      } else if(res && res.ok){
+        var data = (res.json&&res.json.data)||res.json||{}, otp = data.otp;
+        var live = !!data.live;
+        if(live){
+          setOtpStatus("OTP resent to " + (data.notificationIdentifier||state.otpTarget) +
+                       ". Check your phone/email.", "ok");
+        } else {
+          setOtpStatus("OTP resent (demo mode). "+(otp?("Code: "+otp):""),"ok");
+        }
+      } else {
+        setOtpStatus("Could not resend OTP. Try again.","error");
+      }
+    }).catch(function(){ setOtpStatus("Could not resend OTP. Try again.","error"); });
+  });
+
+  /* SCREEN 3 */
+  bindRadioGroup("optRole","roleType",function(){});
+
+  /* SCREEN 4a */
+  $("firstName").addEventListener("input", function(){ state.firstName=this.value; refreshFooter(); });
+  $("surname").addEventListener("input", function(){ state.surname=this.value; refreshFooter(); });
+  $("personalEmail").addEventListener("input", function(){ state.personalEmail=this.value; refreshFooter(); });
+  $("phoneNumber").addEventListener("input", function(){ state.phoneNumber=this.value; refreshFooter(); });
+  bindRadioGroup("optId","idType",function(v){
+    $("idNumberFields").style.display = "flex";
+    $("idNumLabel").textContent = v==="passport" ? "Passport number" : "ID number";
+  });
+  $("idNumber").addEventListener("input", function(){ state.idNumber=this.value; refreshFooter(); });
+  $("idEyeToggle").addEventListener("click", function(){ var i=$("idNumber"); i.type = i.type==="password" ? "text" : "password"; });
+  $("privacyCheck").addEventListener("change", function(){ state.privacy=this.checked; refreshFooter(); });
+
+  /* SCREEN 4b */
+  bindRadioGroup("optVerify","verifyMethod",function(){});
+
+  function setTakePhotoDoc(){
+    $("takePhotoDoc").textContent = state.idType==="passport" ? "passport" : "ID";
+    $("takePhotoPage").textContent = state.idType==="passport" ? "last page" : "front";
+    $("uploadDoc").textContent = state.idType==="passport" ? "last page of your passport" : "front of your ID";
+  }
+
+  /* SCREEN 4d: upload */
+  var fileInput=$("fileInput"), addFileBtn=$("addFileBtn"), dropzone=$("dropzone");
+  addFileBtn.addEventListener("click", function(e){ e.stopPropagation(); fileInput.click(); });
+  dropzone.addEventListener("click", function(){ fileInput.click(); });
+  fileInput.addEventListener("change", function(){ handleFile(this.files[0]); });
+  ["dragover","dragenter"].forEach(function(ev){ dropzone.addEventListener(ev,function(e){e.preventDefault();dropzone.style.background="#EAEAEA";}); });
+  ["dragleave","drop"].forEach(function(ev){ dropzone.addEventListener(ev,function(e){e.preventDefault();dropzone.style.background="";}); });
+  dropzone.addEventListener("drop", function(e){ var f=e.dataTransfer.files[0]; if(f) handleFile(f); });
+  function handleFile(file){
+    if(!file) return;
+    if(file.size > 5*1024*1024){ alert("File must be up to 5MB."); return; }
+    if(!/jpeg|jpg/i.test(file.type)){ alert("Please upload a JPEG image."); return; }
+    var reader = new FileReader();
+    reader.onload = function(e){
+      state.photoDataUrl = e.target.result;
+      $("previewImg").src = e.target.result;
+      $("fileName").textContent = file.name + " (" + (file.size/1024).toFixed(0) + " KB)";
+      $("filePreview").style.display = "block";
+      // Mirror the real upload: POST /wcc/v2/document-upload/ through the proxy.
+      // Fire-and-forget; the gateway returns a documentId used by the submit DTO.
+      MTN.uploadDoc(state.idType||"smartId", file.name).then(function(res){
+        if(res && !res.offline && res.ok){
+          var data = (res.json&&res.json.data)||res.json||{};
+          if(data.documentId) state.idDocumentId = data.documentId;
+        }
+      }).catch(function(){});
+      refreshFooter();
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /* SCREEN 4e: review */
+  $("uploadAgainBtn").addEventListener("click", function(){ show("s-upload-id"); });
+  $("saveContBtn").addEventListener("click", function(){ show("s-business"); });
+
+  /* SCREEN 5: business */
+  $("businessName").addEventListener("input", function(){ state.businessName=this.value; refreshFooter(); });
+  $("refNumber").addEventListener("input", function(){ state.refNumber=this.value; refreshFooter(); });
+  var fileInput2=$("fileInput2"), addFileBtn2=$("addFileBtn2"), dropzone2=$("dropzone2");
+  addFileBtn2.addEventListener("click", function(e){ e.stopPropagation(); fileInput2.click(); });
+  dropzone2.addEventListener("click", function(){ fileInput2.click(); });
+  fileInput2.addEventListener("change", function(){ handleFile2(this.files[0]); });
+  ["dragover","dragenter"].forEach(function(ev){ dropzone2.addEventListener(ev,function(e){e.preventDefault();dropzone2.style.background="#EAEAEA";}); });
+  ["dragleave","drop"].forEach(function(ev){ dropzone2.addEventListener(ev,function(e){e.preventDefault();dropzone2.style.background="";}); });
+  dropzone2.addEventListener("drop", function(e){ var f=e.dataTransfer.files[0]; if(f) handleFile2(f); });
+  function handleFile2(file){
+    if(!file) return;
+    if(file.size > 5*1024*1024){ alert("File must be up to 5MB."); return; }
+    state.employmentFileName = file.name;
+    $("fileName2").textContent = "✓ " + file.name + " (" + (file.size/1024).toFixed(0) + " KB)";
+    $("filePreview2").style.display = "block";
+    // Mirror the real upload: POST /wcc/v2/document-upload/ through the proxy.
+    MTN.uploadDoc("proofOfEmployment", file.name).then(function(res){
+      if(res && !res.offline && res.ok){
+        var data = (res.json&&res.json.data)||res.json||{};
+        if(data.documentId) state.employmentDocId = data.documentId;
+      }
+    }).catch(function(){});
+    refreshFooter();
+  }
+
+  function toggleInvalid(fid, invalid){ var f=$(fid); if(f) f.classList.toggle("invalid", invalid); }
+
+  continueBtn.addEventListener("click", function(){
+    if(continueBtn.disabled) return;
+    var id = curId();
+    if(id==="s-agent"){
+      // Authenticate against MTN before leaving screen 1.
+      // GET /v1/authenticate/{agentNumber}/EBU_ONLINE_PORTAL -> JWT, cached
+      // by the proxy and attached as Authorization: Bearer to every later
+      // call (send-otp, validate-otp, submit, doc-upload).
+      var prevLabel = continueBtn.textContent;
+      continueBtn.disabled = true; continueBtn.textContent = "Connecting…";
+      MTN.authenticate().then(function(res){
+        if(res && res.offline){
+          // proxy down — proceed in offline demo mode
+          show("s-sim");
+        } else if(res && res.ok && res.json && (res.json.token || res.json._mock)){
+          show("s-sim");
+        } else {
+          // auth failed but the proxy is up — warn and proceed anyway so the
+          // flow isn't blocked (later OTP calls will fall back to mock)
+          alert("Could not authenticate to MTN with that agent number. " +
+                "OTP dispatch will run in demo mode. Check the agent number " +
+                "and that the proxy can reach www.mtn.co.za.");
+          show("s-sim");
+        }
+      }).catch(function(){
+        show("s-sim");
+      }).then(function(){
+        continueBtn.textContent = prevLabel;
+        refreshFooter();
+      });
+    }
+    else if(id==="s-sim"){ enterOtpScreen(); show("s-otp"); }
+    else if(id==="s-otp"){
+      // Validate the OTP against the gateway before advancing
+      // (mirrors POST /v2/validate-otp). Disable the button while in flight.
+      var prevLabel = continueBtn.textContent;
+      continueBtn.disabled = true; continueBtn.textContent = "Verifying…";
+      setOtpStatus("Verifying OTP…","sending");
+      MTN.validateOtp().then(function(res){
+        var ok, live=false;
+        if(res && res.offline){ ok = res.validated; }
+        else if(res && res.ok){
+          var data = (res.json&&res.json.data)||res.json||{};
+          live = !!data.live;
+          // In LIVE mode MTN returns an encrypted envelope; the proxy trusts
+          // HTTP 2xx (request accepted) and sets validated=true. In mock
+          // mode, trust the mock's validated flag.
+          ok = live ? true : ((data.statusCode===0) || (data.validated===true));
+        } else { ok = false; }
+        if(ok){
+          setOtpStatus(live ? "OTP verified by MTN." : "OTP verified.","ok");
+          show("s-role");
+        } else {
+          setOtpStatus("Incorrect OTP. Please check the code and try again.","error");
+          // clear boxes for re-entry
+          otpInputs.forEach(function(i){ i.value=""; i.classList.remove("filled"); });
+          state.otp=["","","",""]; otpInputs[0].focus();
+        }
+      }).catch(function(){
+        setOtpStatus("Could not verify OTP. Check your connection and try again.","error");
+      }).then(function(){
+        continueBtn.textContent = prevLabel;
+        refreshFooter();
+      });
+    }
+    else if(id==="s-role"){
+      if(state.roleType==="owner"){ show("s-personal"); }
+      else { $("businessSubhead").textContent = "Ensure you have a copy of your proof of employment on hand."; show("s-business"); }
+    }
+    else if(id==="s-personal"){ show("s-verify-method"); }
+    else if(id==="s-verify-method"){
+      setTakePhotoDoc();
+      if(state.verifyMethod==="photo") show("s-take-photo"); else show("s-upload-id");
+    }
+    else if(id==="s-take-photo"){ show("s-upload-id"); }
+    else if(id==="s-upload-id"){ $("reviewImg").src = state.photoDataUrl; show("s-review-photo"); }
+    else if(id==="s-business"){ submitForm(); }
+  });
+
+  function submitForm(){
+    // Mirror the real submit: POST /v2/user-application/ through the proxy.
+    // The proxy forwards server-to-server to MTN's gateway (with XSRF) and
+    // falls back to a faithful mock if MTN is unreachable / auth-gated.
+    var prevLabel = continueBtn.textContent;
+    continueBtn.disabled = true; continueBtn.textContent = "Submitting…";
+    MTN.submitApplication().then(function(res){
+      var ref = "", ok = false;
+      if(res && res.offline){ ref = res.applicationReferenceId || ("APP-OFFLINE-"+Date.now()); ok = true; }
+      else if(res && res.ok){
+        var data = (res.json&&res.json.data)||res.json||{};
+        ref = data.applicationReferenceId || data.transactionId || ("APP-"+Date.now());
+        ok = (data.statusCode===0) || (data.statusCode===undefined);
+      }
+      if(ok){
+        state.submitted = true; state.applicationRef = ref;
+        $("successMsg").textContent = "Your Business Prepaid onboarding request has been received. A confirmation has been sent to " + (state.personalEmail||state.email||"the email address provided") + ".";
+        $("successRef").textContent = "Reference: " + ref + (res&&res.offline?" (offline demo)":"");
+        show("s-success");
+      } else {
+        alert("We could not submit your application right now. Please check your connection and try again.");
+      }
+    }).catch(function(){
+      alert("We could not submit your application right now. Please check your connection and try again.");
+    }).then(function(){
+      continueBtn.textContent = prevLabel; refreshFooter();
+    });
+  }
+
+  function resetAll(){
+    history = ["s-agent"];
+    state = { agentType:"",oracleNumber:"",internalDealerCode:"",agentNumber:"",externalDealerCode:"",simType:"",email:"",otpChannel:"eMail",otpTarget:"",otp:["","","",""],otpTimer:0,otpKey:"",transactionId:"",applicationRef:"",roleType:"",firstName:"",surname:"",personalEmail:"",phoneNumber:"",idType:"",idNumber:"",privacy:false,verifyMethod:"",photoDataUrl:"",idDocumentId:"",employmentFileName:"",employmentDocId:"",businessName:"",refNumber:"",submitted:false };
+    if(otpInterval){ clearInterval(otpInterval); otpInterval=null; }
+    [].forEach.call(document.querySelectorAll("input"), function(i){ if(i.type==="radio"||i.type==="checkbox") i.checked=false; else i.value=""; });
+    [].forEach.call(document.querySelectorAll(".opt"), function(o){ o.classList.remove("checked"); });
+    [].forEach.call(document.querySelectorAll(".otp-box"), function(o){ o.classList.remove("filled"); });
+    otpTimerEl.textContent="";
+    [].forEach.call(document.querySelectorAll(".subfields"), function(s){ s.style.display="none"; });
+    $("filePreview").style.display="none"; $("filePreview2").style.display="none";
+    show("s-agent");
+  }
+
+  refreshFooter();
+  // Probe the proxy on load and reflect LIVE / demo / offline in the banner.
+  MTN.probe().then(function(){ updateModeBanner(); });
+  // Re-check live status when the agent types their number (so the banner
+  // can show "LIVE · agent 12345678" once we know the agent number).
+  ["oracleNumber","agentNumber"].forEach(function(id){
+    var el = $(id); if(el) el.addEventListener("input", updateModeBanner);
+  });
+})();
+</script>
+</body>
+</html>

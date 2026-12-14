@@ -4,6 +4,7 @@ import {
   createUserWithEmailAndPassword,
   initializeAuth,
   inMemoryPersistence,
+  sendPasswordResetEmail,
   signOut,
   updateProfile,
   User,
@@ -14,6 +15,7 @@ import {
   doc,
   Firestore,
   getDoc,
+  getDocFromCache,
   getDocFromServer,
   getDocs,
   increment,
@@ -31,7 +33,9 @@ import {
   auth,
   createFirestoreClient,
   db,
+  ensureFirestoreOnline,
   handleFirestoreError,
+  isTransientFirestoreError,
   OperationType,
 } from '../firebase';
 import {
@@ -134,6 +138,39 @@ export const BANKING_FIELD_LABELS: Record<string, string> = {
   accountNumber: 'Account number',
 };
 
+async function getDocWithOfflineRecovery(
+  docRef: ReturnType<typeof doc>,
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await getDoc(docRef);
+    } catch (err) {
+      lastError = err;
+      if (!isTransientFirestoreError(err)) {
+        throw err;
+      }
+      await ensureFirestoreOnline(db);
+      if (attempt < 2) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, 600 * (attempt + 1)),
+        );
+      }
+    }
+  }
+
+  try {
+    const cachedSnap = await getDocFromCache(docRef);
+    if (cachedSnap.exists()) {
+      return cachedSnap;
+    }
+  } catch {
+    // No cached document available
+  }
+
+  throw lastError;
+}
+
 export async function ensureUserProfile(
   firebaseUser: User,
 ): Promise<UserAccount> {
@@ -150,7 +187,7 @@ export async function ensureUserProfile(
 
   let account: UserAccount;
   try {
-    const snap = await getDoc(userRef);
+    const snap = await getDocWithOfflineRecovery(userRef);
     if (snap.exists()) {
       account = snap.data() as UserAccount;
       const profileUpdates: Record<string, unknown> = {
@@ -168,7 +205,13 @@ export async function ensureUserProfile(
         profileUpdates.role = 'super_user';
         account = { ...account, role: 'super_user' };
       }
-      await updateDoc(userRef, profileUpdates);
+      try {
+        await updateDoc(userRef, profileUpdates);
+      } catch (updateErr) {
+        if (!isTransientFirestoreError(updateErr)) {
+          throw updateErr;
+        }
+      }
       account = { ...account, hasSignedIn: true };
     } else {
       const initialRole: UserRole =
@@ -189,6 +232,7 @@ export async function ensureUserProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      await ensureFirestoreOnline(db);
       await setDoc(userRef, newProfile);
       account = newProfile as unknown as UserAccount;
     }
@@ -3258,6 +3302,215 @@ export async function fetchSignupDetailsByAgentId(
     return snap.data() as SignupDetailsRecord;
   } catch {
     return null;
+  }
+}
+
+export async function sendAgentPasswordReset(email: string): Promise<void> {
+  const cleanEmail = sanitizeStr(email, FIELD_LIMITS.email).toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('A valid email address is required to send a reset link.');
+  }
+  if (cleanEmail.endsWith(`@${AGENT_LOGIN_DOMAIN.toLowerCase()}`)) {
+    throw new Error(
+      'Portal-only usernames cannot receive reset emails. Ask a Super User to issue a new temporary login instead.',
+    );
+  }
+  await sendPasswordResetEmail(auth, cleanEmail);
+}
+
+export interface IssuedPortalCredentialsResult {
+  signupDetail: SignupDetailsRecord;
+  user: UserAccount;
+  credentials: GeneratedAgentCredentials;
+}
+
+export async function issueFreshAgentPortalCredentials(
+  agent: AgentRecord,
+  actor: UserAccount,
+  preferredUsername?: string,
+): Promise<IssuedPortalCredentialsResult> {
+  if (!isEffectiveSuperUser(actor)) {
+    throw new Error(
+      'Only Super Users can generate new portal login credentials.',
+    );
+  }
+
+  const fullName =
+    [agent.firstName, agent.middleNames, agent.surname]
+      .filter(Boolean)
+      .join(' ')
+      .trim() || agent.cerebusAgentCode;
+
+  const provisioned = await provisionAgentAuthAccount(
+    agent.cerebusAgentCode,
+    fullName,
+    preferredUsername,
+  );
+
+  const newUid = provisioned.user.uid;
+
+  try {
+    const userPayload = {
+      uid: newUid,
+      email: provisioned.credentials.authEmail,
+      displayName: sanitizeStr(fullName, 120) || agent.cerebusAgentCode,
+      role: 'agent' as UserRole,
+      teamLeaderName: '',
+      linkedAgentId: agent.agentId,
+      accountStatus: 'active' as UserAccountStatus,
+      hasSignedIn: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(
+        doc(provisioned.secondaryDb, 'users', newUid),
+        userPayload,
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `users/${newUid}`,
+        provisioned.secondaryAuth,
+      );
+    }
+
+    const existingSignupSnap = await getDoc(
+      doc(db, 'signup_details', agent.agentId),
+    ).catch(() => null);
+    if (existingSignupSnap?.exists()) {
+      await deleteDoc(doc(db, 'signup_details', agent.agentId));
+    }
+
+    const confsSnap = await getDocs(
+      query(
+        collection(db, 'monthly_confirmations'),
+        where('agentId', '==', agent.agentId),
+      ),
+    ).catch(() => null);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'agents', agent.agentId), {
+      ownerUid: newUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (confsSnap && !confsSnap.empty) {
+      for (const cDoc of confsSnap.docs) {
+        batch.update(cDoc.ref, {
+          ownerUid: newUid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const signupDetailPayload = {
+      agentId: agent.agentId,
+      ownerUid: sanitizeStr(newUid, 128),
+      cerebusAgentCode: sanitizeStr(
+        agent.cerebusAgentCode,
+        FIELD_LIMITS.cerebusAgentCode,
+      ),
+      cerebusTeamLeader: sanitizeStr(
+        agent.cerebusTeamLeader,
+        FIELD_LIMITS.cerebusTeamLeader,
+      ),
+      geographicArea: sanitizeStr(
+        agent.geographicArea,
+        FIELD_LIMITS.geographicArea,
+      ),
+      fullName: sanitizeStr(fullName, 200) || agent.cerebusAgentCode,
+      emailAddress: sanitizeStr(
+        agent.emailAddress || provisioned.credentials.authEmail,
+        FIELD_LIMITS.email,
+      ),
+      cellphoneNumber: sanitizeStr(
+        agent.cellphoneNumber || '0000000',
+        FIELD_LIMITS.phone,
+      ),
+      loginUsername: sanitizeStr(provisioned.credentials.loginUsername, 120),
+      authEmail: sanitizeStr(
+        provisioned.credentials.authEmail,
+        FIELD_LIMITS.email,
+      ),
+      initialTempPassword: sanitizeStr(
+        provisioned.credentials.tempPassword,
+        120,
+      ),
+      signupSource: 'staff_onboarded' as SignupSource,
+      inviteId: '',
+      submittedByName: sanitizeStr(actor.displayName || 'Super User', 120),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    batch.set(doc(db, 'signup_details', agent.agentId), signupDetailPayload);
+
+    const logId = makeId('log');
+    batch.set(doc(db, 'audit_logs', logId), {
+      logId,
+      timestamp: serverTimestamp(),
+      actorUid: actor.uid,
+      actorName: sanitizeStr(actor.displayName, 120),
+      actorEmail: sanitizeStr(actor.email, FIELD_LIMITS.email),
+      actorRole: actor.role,
+      agentId: agent.agentId,
+      ownerUid: newUid,
+      emailAddress: sanitizeStr(
+        agent.emailAddress || provisioned.credentials.authEmail,
+        FIELD_LIMITS.email,
+      ),
+      agentCode: sanitizeStr(agent.cerebusAgentCode, 40) || 'AG',
+      agentName: sanitizeStr(fullName, 200) || agent.cerebusAgentCode,
+      cerebusTeamLeader: sanitizeStr(agent.cerebusTeamLeader, 120) || 'Operations',
+      actionType: 'role_updated' as AuditActionType,
+      cycleMonth: '',
+      isLateAfterCutoff: false,
+      summary: sanitizeStr(
+        `${actor.displayName} issued new portal login credentials (${provisioned.credentials.loginUsername}) for ${agent.cerebusAgentCode}.`,
+        FIELD_LIMITS.summary,
+      ),
+      changes: [
+        {
+          field: 'Portal login username',
+          previousValue: sanitizeStr(agent.ownerUid || '(earlier)', 120),
+          newValue: provisioned.credentials.loginUsername,
+        },
+      ],
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `signup_details/${agent.agentId}`,
+      );
+    }
+
+    return {
+      signupDetail: {
+        ...signupDetailPayload,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      user: {
+        ...userPayload,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      credentials: provisioned.credentials,
+    };
+  } catch (err) {
+    await provisioned.user.delete().catch(() => {});
+    throw err;
+  } finally {
+    await signOut(provisioned.secondaryAuth).catch(() => {});
+    await terminate(provisioned.secondaryDb).catch(() => {});
+    await deleteApp(provisioned.secondaryApp).catch(() => {});
   }
 }
 

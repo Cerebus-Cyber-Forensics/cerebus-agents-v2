@@ -2,6 +2,7 @@ import { FirebaseApp, initializeApp } from 'firebase/app';
 import { Auth, getAuth } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   Firestore,
   getDocFromServer,
   getFirestore,
@@ -9,11 +10,13 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export const IS_DATABASE_PAUSED = false;
+
 export function createFirestoreClient(targetApp: FirebaseApp): Firestore {
   try {
     return initializeFirestore(
       targetApp,
-      { experimentalForceLongPolling: true },
+      { experimentalAutoDetectLongPolling: true },
       firebaseConfig.firestoreDatabaseId,
     );
   } catch {
@@ -79,17 +82,46 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isTransientFirestoreError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return (
+    msg.includes('the client is offline') ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded')
+  );
+}
+
+export async function ensureFirestoreOnline(targetDb: Firestore = db): Promise<void> {
+  try {
+    await enableNetwork(targetDb);
+  } catch {
+    // Ignore if network toggle is not supported in current environment
+  }
+}
+
 export async function testConnection(): Promise<void> {
+  if (IS_DATABASE_PAUSED) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration.');
+    if (isTransientFirestoreError(error)) {
+      await ensureFirestoreOnline(db);
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        return;
+      } catch (retryErr) {
+        if (
+          retryErr instanceof Error &&
+          retryErr.message.includes('the client is offline')
+        ) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
 
-void testConnection();
+if (!IS_DATABASE_PAUSED) {
+  void testConnection();
+}
